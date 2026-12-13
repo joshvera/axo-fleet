@@ -1,0 +1,125 @@
+import argparse
+from contextlib import closing
+from dataclasses import asdict
+import json
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+
+from .delivery import decide
+from .fleet import Lane, Rex
+from .inputs import parse
+from .watch import Event, Inbox
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(prog="codex-fleet", allow_abbrev=False)
+    cli.add_argument("--state", type=Path, default=Path(".codex-fleet"), help="local inbox directory")
+    groups = cli.add_subparsers(dest="group", required=True)
+    fleet = groups.add_parser("fleet", help="Git worktrees and explicit Rex operations")
+    fleet.add_argument("--rex", default="rex", help="trusted executable name or path")
+    commands = fleet.add_subparsers(dest="action", required=True)
+    create = commands.add_parser("create", help="branch from local HEAD into a sibling worktree")
+    create.add_argument("name")
+    create.add_argument("--preview", action="store_true")
+    commands.add_parser("doctor", help="probe Rex help, including send --submit")
+    for action in Rex.REQUIRED:
+        sub = commands.add_parser(action, allow_abbrev=False)
+        sub.add_argument("--session", required=True)
+        sub.add_argument("--preview", action="store_true", help="print argv without calling Rex")
+        if action == "launch":
+            sub.add_argument("name")
+        if action in ("send", "capture"):
+            sub.add_argument("--block", required=True)
+        if action == "send":
+            sub.add_argument("--message", required=True, help="submit one trusted operator message")
+
+    watch = groups.add_parser("watch", help="local durable events")
+    commands = watch.add_subparsers(dest="action", required=True)
+    commands.add_parser("init").add_argument("--self", dest="identity", required=True)
+    commands.add_parser("ingest", help="read one event from stdin")
+    commands.add_parser("pending")
+    commands.add_parser("ack", help="mark exact IDs handled").add_argument("ids", nargs="+")
+    run = commands.add_parser("run", help="stream JSON notifications until interrupted")
+    run.add_argument("--snapshot", type=Path, help="local authoritative event array")
+    run.add_argument("--once", action="store_true", help="exit after one wake")
+    run.add_argument("--until", type=int, help="stop at this Unix timestamp (seconds)")
+
+    delivery = groups.add_parser("delivery", help="recommend a next step for a clean local lane")
+    delivery.add_argument("name")
+    delivery.add_argument("policy", type=Path)
+    delivery.add_argument("status", type=Path)
+    delivery.add_argument("--event", help="also require this pending ID on the lane head")
+    return cli
+
+
+def emit(value: dict) -> None:
+    print(json.dumps(value, sort_keys=True), flush=True)
+
+
+def dispatch(args: argparse.Namespace) -> None:
+    if args.group == "fleet":
+        if args.action == "create":
+            emit(Lane(Path.cwd(), args.name).create(args.preview))
+            return
+        rex = Rex(args.rex)
+        if args.action == "doctor":
+            for action in Rex.REQUIRED:
+                rex.check(action)
+            emit({"supported": list(Rex.REQUIRED)})
+            return
+        tree = Lane(Path.cwd(), args.name) if args.action == "launch" else None
+        emit(rex.invoke(args.action, args.session, worktree=tree, preview=args.preview,
+                        block=getattr(args, "block", ""), message=getattr(args, "message", "")))
+        return
+
+    if args.group == "delivery":
+        tree = Lane(Path.cwd(), args.name)
+        head = tree.head(clean=True)
+        if args.event is not None:
+            with closing(Inbox(args.state)) as inbox:
+                if not any(e.id == args.event and e.lane == args.name and e.head == head
+                           for e in inbox.pending()):
+                    raise ValueError("event not pending for this lane and head")
+        result = decide(args.name, head, parse(args.policy.read_text(encoding="utf-8")),
+                        parse(args.status.read_text(encoding="utf-8")))
+        emit(result)
+        return
+
+    with closing(Inbox(args.state, getattr(args, "identity", None))) as inbox:
+        if args.action == "init":
+            emit({"self": inbox.identity})
+        elif args.action == "ingest":
+            emit({"added": inbox.ingest([Event.read(parse(sys.stdin.read()))], time.time())})
+        elif args.action == "pending":
+            emit({"pending": [asdict(e) for e in inbox.pending()]})
+        elif args.action == "ack":
+            inbox.ack(args.ids)
+            emit({"handled": args.ids})
+        else:
+            cancelled = False
+
+            def cancel(*_):
+                nonlocal cancelled
+                cancelled = True
+
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, cancel)
+            inbox.run(emit, lambda: cancelled, snapshot=args.snapshot, until=args.until,
+                      once=args.once)
+
+
+def main() -> int:
+    try:
+        dispatch(parser().parse_args())
+    except (ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+        emit({"error": str(exc), "action": "hold"})
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,137 @@
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "test repo"
+        self.root.mkdir()
+        self.env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "EXAMPLE_AMBIENT": "must not pass"}
+        self.git("init", "-b", "base")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "fixture")
+        self.head = self.git("rev-parse", "HEAD")
+        self.lane = self.root.with_name("test repo.fleet-engine")
+
+    def git(self, *argv):
+        return subprocess.check_output(["git", *argv], cwd=self.root, env=self.env, text=True,
+                                       stderr=subprocess.PIPE).strip()
+
+    def cli(self, *argv, data=None, code=0, empty=False):
+        p = subprocess.run([sys.executable, "-B", "-P", "-m", "codex_fleet", *argv],
+                           cwd=self.root, env=self.env, input=json.dumps(data),
+                           text=True, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        if empty:
+            self.assertEqual(p.stdout, "")
+            return
+        return json.loads(p.stdout)
+
+    def test_preview_and_real_lane_are_isolated_and_never_replace_files(self):
+        self.assertTrue(self.cli("fleet", "create", "engine", "--preview")["preview"])
+        self.assertFalse(self.lane.exists())
+        self.cli("fleet", "create", "../escape", code=2)
+        self.lane.mkdir()
+        existing = self.lane / "important"
+        existing.write_text("keep")
+        self.cli("fleet", "create", "engine", code=2)
+        self.assertEqual(existing.read_text(), "keep")
+        self.lane.rename(self.root.parent / "other")
+        self.cli("fleet", "create", "engine")
+        self.assertEqual(self.git("-C", str(self.lane), "branch", "--show-current"), "fleet/engine")
+        self.assertEqual(self.git("branch", "--show-current"), "base")
+        self.cli("fleet", "create", "engine", code=2)
+        (self.lane / "change").write_text("new")
+        self.assertFalse((self.root / "change").exists())
+        self.assertIn("uncommitted", self.cli("delivery", "engine", "p", "s", code=2)["error"])
+        self.git("-C", str(self.lane), "switch", "-q", "-c", "wrong")
+        self.cli("fleet", "launch", "engine", "--session", "test", "--preview", code=2)
+
+    def test_fake_rex_argv_environment_and_missing_capability(self):
+        self.cli("fleet", "create", "engine")
+        preview = self.cli("fleet", "--rex", "missing-executable", "launch", "engine",
+                           "--session", "example", "--preview")
+        self.assertEqual(preview["preview"][-2:], ["--", "codex"])
+        # Use Python as the executable and these temporary scripts as its subcommands.
+        fake = '''
+import json, os, sys
+if "--help" in sys.argv:
+    for option in ("session", "block", "trim", "cwd", "shell", "json", "submit"):
+        print("  --" + option)
+else:
+    print(json.dumps([sys.argv, os.getenv("EXAMPLE_AMBIENT")]))
+'''
+        for command in ("window", "block", "capture", "send"):
+            (self.root / command).write_text(fake)
+        rex = ("fleet", "--rex", sys.executable)
+        self.cli(*rex, "doctor")
+        for action, options, expected in [
+            ("launch", ["engine"], ["window", "new", "--session", "s", "--cwd", str(self.lane),
+                                    "--shell", "none", "--json", "engine", "--", "codex"]),
+            ("list", [], ["block", "ls", "--session", "s", "--json"]),
+            ("capture", ["--block", "b"], ["capture", "--session", "s", "--block", "b", "--trim"]),
+        ]:
+            out = self.cli(*rex, action, "--session", "s", *options)
+            self.assertEqual(json.loads(out["output"]), [expected, None])
+        send = (*rex, "send", "--session", "s", "--block", "b")
+        message = "--flag $(echo example) ' ;"
+        out = self.cli(*send, "--message=" + message)
+        self.assertEqual(json.loads(out["output"]),
+                         [["send", "--session", "s", "--block", "b", "--submit", "--", message], None])
+        self.cli(*send, "--message", "unsafe\ninput", code=2)
+        (self.root / "send").write_text(fake.replace('"submit"', '"submit-later"'))
+        self.assertIn("--submit", self.cli(*send, "--message", "test", code=2)["error"])
+        self.cli(*rex, "doctor", code=2)
+
+    def test_live_local_listener_terminates_without_handling_work(self):
+        self.cli("watch", "init", "--self", "operator")
+        event = dict(id="alert", kind="blocker", lane="engine", actor="worker", head=self.head)
+        self.cli("watch", "ingest", data=event)
+        with subprocess.Popen([sys.executable, "-B", "-P", "-m", "codex_fleet", "watch", "run"],
+                              cwd=self.root, env=self.env, stdout=subprocess.PIPE) as listener:
+            try:
+                self.assertTrue(select.select([listener.stdout], [], [], 5)[0])
+                self.assertEqual(json.loads(listener.stdout.readline())["type"], "reconcile")
+                self.cli("watch", "run", "--until", "0", code=2)
+                listener.terminate()
+                self.assertEqual(listener.wait(timeout=5), 0)
+            finally:
+                if listener.poll() is None:
+                    listener.terminate()
+        self.assertEqual(self.cli("watch", "pending")["pending"], [event])
+        self.cli("watch", "run", "--until", "0", code=0, empty=True)
+
+    def test_pending_event_to_advice_requires_current_lane_head(self):
+        self.cli("fleet", "create", "engine")
+        self.cli("watch", "init", "--self", "operator")
+        event = dict(id="ci:1", kind="ci", lane="engine", actor="runner", head=self.head)
+        self.assertEqual(self.cli("watch", "ingest", data=event), {"added": 1})
+        policy = dict(routes={"engine": ["peer"]}, slots=1, budget=8, reserve=2, required=["test"])
+        status = dict(head=self.head, author="dev", spent=2, cost=4, active=[], review=None,
+                      checks={"test": dict(result="success", head=self.head)})
+        (self.root / "policy").write_text(json.dumps(policy))
+        (self.root / "status").write_text(json.dumps(status))
+        delivery = ("delivery", "engine", "policy", "status", "--event", "ci:1")
+        self.assertEqual(self.cli(*delivery)["action"], "request-review")
+        status["review"] = dict(reviewer="peer", verdict="READY", head=self.head)
+        (self.root / "status").write_text(json.dumps(status))
+        self.assertEqual(self.cli(*delivery)["action"], "operator-decision")
+        self.assertEqual(self.cli("watch", "pending")["pending"], [event])
+        self.git("-C", str(self.lane), "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "moved")
+        self.cli(*delivery, code=2)
+        self.assertEqual(self.cli(*delivery[:-2])["action"], "hold")
+        self.cli("watch", "ack", "ci:1")
+        self.assertEqual(self.cli("watch", "pending")["pending"], [])

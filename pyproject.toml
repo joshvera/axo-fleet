@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-fleet"
+version = "0.1.0"
+description = "Local Git worktree lanes, durable notifications and delivery recommendations"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Josh Vera", email = "josh@joshvera.com"}]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/joshvera/codex-fleet"
+
+[project.scripts]
+codex-fleet = "codex_fleet.__main__:main"
+
+[tool.setuptools]
+packages = ["codex_fleet"]
