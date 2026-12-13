@@ -6,6 +6,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from codex_fleet.fleet import git
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +61,48 @@ class CliTests(unittest.TestCase):
         self.assertIn("uncommitted", self.cli("delivery", "engine", "p", "s", code=2)["error"])
         self.git("-C", str(self.lane), "switch", "-q", "-c", "wrong")
         self.cli("fleet", "launch", "engine", "--session", "test", "--preview", code=2)
+
+    def test_rex_list_uses_only_home_for_user_socket_discovery(self):
+        home = self.root.parent / "fixture home"
+        marker = home / "Library" / "Application Support" / "fake-rex"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.env.update(HOME=str(home), REX_SESSION="other", REX_BLOCK="other",
+                        REX_SERVER="other", SSH_AUTH_SOCK="other", API_KEY="other")
+        # A help probe can work even when the actual command cannot find its socket.
+        (self.root / "block").write_text("""
+import json, os, sys
+from pathlib import Path
+
+for key in ("REX_SESSION", "REX_BLOCK", "REX_SERVER", "SSH_AUTH_SOCK", "API_KEY", "EXAMPLE_AMBIENT"):
+    if key in os.environ:
+        sys.exit(5)
+home = os.getenv("HOME")
+if sys.argv[1:] == ["ls", "--help"]:
+    print("  --session\\n  --json")
+    if home:
+        Path("probe-had-home").touch()
+elif sys.argv[1:] == ["ls", "--session", "s", "--json"]:
+    if not home or not (Path(home) / "Library" / "Application Support" / "fake-rex").is_file():
+        sys.exit(4)
+    print(json.dumps([{"id": "block:example"}]))
+else:
+    sys.exit(6)
+""")
+        result = self.cli("fleet", "--rex", sys.executable, "list", "--session", "s")
+        self.assertEqual(json.loads(result["output"]), [{"id": "block:example"}])
+        self.assertTrue((self.root / "probe-had-home").exists())
+
+    def test_git_environment_stays_restricted(self):
+        self.env.update(HOME=str(self.root), REX_SERVER="other", API_KEY="other")
+        with patch("os.environ", self.env), patch("subprocess.run", wraps=subprocess.run) as run:
+            self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.head)
+        child = run.call_args.kwargs["env"]
+        self.assertTrue({"HOME", "REX_SERVER", "API_KEY", "EXAMPLE_AMBIENT"}.isdisjoint(child))
+        self.assertEqual(child["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(child["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(child["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(child["GIT_NO_LAZY_FETCH"], "1")
 
     def test_fake_rex_argv_environment_and_missing_capability(self):
         self.cli("fleet", "create", "engine")

@@ -7,12 +7,17 @@ import subprocess
 from .inputs import lane, sha, token
 
 
-def execute(argv: list[str], cwd: Path | None = None) -> str:
+def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False) -> str:
     # Keep executable search, drop credentials and inherited target/repo selectors.
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C",
+        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+    }
+    if rex and (home := os.environ.get("HOME")):
+        env["HOME"] = home  # Rex locates the user's local socket under HOME.
     result = subprocess.run(
-        argv, cwd=cwd, env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C",
-                            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-                            "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"},
+        argv, cwd=cwd, env=env,
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
     )
     if result.returncode:
@@ -69,7 +74,7 @@ class Rex:
 
     def check(self, action: str) -> None:
         command, flags = self.REQUIRED[action]
-        help_text = execute([self.executable, *command, "--help"])
+        help_text = execute([self.executable, *command, "--help"], rex=True)
         options = set(re.findall(r"^[ \t]*(?:-\w,\s+)?(--[\w-]+)(?=\s|$)", help_text, re.M))
         for flag in flags:
             if flag not in options:
@@ -96,4 +101,4 @@ class Rex:
         if preview:
             return {"preview": argv}
         self.check(action)
-        return {"output": execute(argv)}
+        return {"output": execute(argv, rex=True)}

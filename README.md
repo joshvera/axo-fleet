@@ -64,9 +64,14 @@ keystroke fallback. Help checks cannot verify server behavior.
 and is waiting for input. A shell could execute the message. Supply only
 trusted, single-line operator text. Never paste event payloads, captured output
 or secrets into send. Arguments can be visible in process listings. Live output
-is returned as a JSON string under `output` and may be sensitive. Fleet passes
-PATH and fixed process settings to subprocesses, without copying credentials
-or session selectors. A running Rex server controls its own environment.
+is returned as a JSON string under `output` and may be sensitive.
+
+Fleet passes `PATH` and fixed process settings to Git and Rex. Only Rex
+commands and their help probes also receive `HOME` when set, so Rex can
+locate the user's local server socket. If socket discovery fails, check
+that the invoking process has the intended `HOME`. Fleet does not forward
+`REX_SERVER`, session or block selectors, or credential variables. A running
+Rex server controls its own environment.
 
 ## Watch
 
