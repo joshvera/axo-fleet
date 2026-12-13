@@ -44,7 +44,13 @@ class Lane:
         if self.path.exists() or self.path.is_symlink():
             raise ValueError("worktree destination already exists")
         if not preview:
-            git(self.root, "worktree", "add", "-b", self.branch, str(self.path), head)
+            try:
+                git(self.root, "twig", "new", "-b", self.branch, str(self.path), head)
+            except ValueError as exc:
+                raise ValueError(
+                    "git twig new failed. Check git twig --version and inspect "
+                    "git worktree list before retrying."
+                ) from exc
         return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview}
 
     def head(self, *, clean: bool = False) -> str:

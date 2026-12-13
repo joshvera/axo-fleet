@@ -27,8 +27,10 @@ Codex conversations. You decide what to push or merge.
 
 ## Try it offline
 
-Use Python 3.11+ with SQLite, POSIX file locking and a recent Git. Run from this
-checkout. The runtime and tests use the Python standard library.
+Use Python 3.11+ with SQLite, POSIX file locking and Git 2.40+. Install
+[Twig](https://twig.leostera.dev/) before running the demo or tests. Fleet
+uses `git twig new` (tested with 0.9.0). Check it with `git twig new -h`.
+The Python code uses only the standard library.
 
 ```sh
 python3 -m codex_fleet --help
@@ -56,6 +58,11 @@ codex-fleet fleet create engine --preview
 codex-fleet fleet create engine
 codex-fleet fleet launch engine --session demo --preview
 ```
+
+Twig creates ordinary linked Git worktrees. It shares file data through
+copy-on-write where supported and can delegate to Git elsewhere. If Twig
+fails, Fleet stops. Inspect `git worktree list` and the destination before
+retrying because creation may have partially succeeded.
 
 Creation starts at the current local commit, excluding uncommitted edits. In
 a repository named `project`, the result is a sibling `project.fleet-engine`

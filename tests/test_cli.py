@@ -42,6 +42,17 @@ class CliTests(unittest.TestCase):
             return
         return json.loads(p.stdout)
 
+    def test_twig_failure_never_retries_with_a_second_checkout(self):
+        binary = self.root.parent / "git-twig"
+        binary.write_text("#!/bin/sh\nexit 1\n")
+        binary.chmod(0o755)
+        self.env["PATH"] = str(binary.parent) + os.pathsep + self.env["PATH"]
+        self.assertTrue(self.cli("fleet", "create", "engine", "--preview")["preview"])
+        result = self.cli("fleet", "create", "engine", code=2)
+        self.assertIn("git twig new", result["error"])
+        self.assertFalse(self.lane.exists())
+        self.assertEqual(self.git("branch", "--list", "fleet/engine"), "")
+
     def test_preview_and_real_lane_are_isolated_and_never_replace_files(self):
         self.assertTrue(self.cli("fleet", "create", "engine", "--preview")["preview"])
         self.assertFalse(self.lane.exists())
