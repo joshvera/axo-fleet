@@ -1,8 +1,29 @@
 # codex-fleet
 
-Small local CLI for keeping work on separate Git branches, collecting completion
-events and deciding when a change is ready for a human decision. No hosted service,
-background agent or remote Git operation is part of the workflow.
+Run coding agents in separate Git worktrees and keep track of which changes
+are ready for a human decision.
+
+## Why use a fleet?
+
+One agent finishes a fix while another is waiting for CI. A reviewer approves
+the fix, then the author pushes one more commit. Which work can move forward,
+and which commit did the reviewer actually see?
+
+Give one conversation the job of coordinating the work. **We recommend
+Claude Projects** for this role. Keep the goal, lane assignments, and review
+rules together in a project so you can pick up the work across conversations.
+A dedicated **Codex delivery thread** can run the same loop from a checkout
+with terminal access.
+
+For example, the orchestrator can assign the fix to one lane, ask a different
+agent to review it, and check the result against the current commit. If the
+author pushes again, the old review no longer counts. [Fleet](#fleet) creates
+the worktrees, [Watch](#watch) keeps unfinished events across restarts, and
+[Delivery](#delivery) checks the evidence you supply for that commit.
+
+The CLI runs locally. Run it yourself or give the orchestrator access through
+a terminal you control. There is no built-in connection to Claude Projects or
+Codex conversations. You decide what to push or merge.
 
 ## Try it offline
 
