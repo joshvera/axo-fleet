@@ -53,6 +53,20 @@ class WatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Inbox(self.path, "another")
 
+    def test_self_filter_rejects_reuse_of_an_ingested_id(self):
+        original = event("turn:7", actor="dev")
+        conflict = event(original.id, actor="operator")
+        self.assertEqual(self.box.ingest([original], 0), 1)
+        with self.assertRaisesRegex(ValueError, "event ID reused"):
+            self.box.ingest([conflict], 1)
+        self.assertEqual(self.box.ingest([event("echo", actor="operator")], 2), 0)
+        self.assertEqual(self.box.pending(), [original])
+
+        self.box.ack([original.id])
+        with self.assertRaisesRegex(ValueError, "event ID reused"):
+            self.box.ingest([event("another"), conflict], 3)
+        self.assertEqual(self.box.pending(), [])
+
     def test_single_listener_and_midturn_ack_from_another_connection(self):
         self.box.ingest([event("one"), event("two")], 0)
         with closing(Inbox(self.path)) as other:

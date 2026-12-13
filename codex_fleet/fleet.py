@@ -50,7 +50,8 @@ class Lane:
                 or git(self.root, *common) != git(self.path, *common)
                 or git(self.path, "symbolic-ref", "HEAD") != f"refs/heads/{self.branch}"):
             raise ValueError("wrong worktree or branch")
-        if clean and git(self.path, "status", "--porcelain", "--untracked-files=normal"):
+        if clean and git(self.path, "status", "--porcelain", "--untracked-files=normal",
+                         "--ignore-submodules=none"):
             raise ValueError("lane has uncommitted changes")
         return sha(git(self.path, "rev-parse", "--verify", "HEAD"))
 

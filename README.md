@@ -100,8 +100,9 @@ codex-fleet watch pending
   Include the turn number or run, attempt and transition so two events on
   the same lane and head remain distinct. IDs and actors are case-sensitive,
   start with an ASCII alphanumeric and allow letters, digits and `._:-`
-  (128 characters total). Use canonical identities. The configured self
-  actor is ignored. Conflicting reuse of an ingested ID fails.
+  (128 characters total). Use canonical identities. Conflicting reuse of
+  an ingested ID fails even for the configured self actor. Watch ignores
+  new events from that actor.
 * One listener per local inbox polls every 250 ms. A JSON `wake` line includes
   the batch due 15 seconds after the oldest unannounced pending arrival.
   Later arrivals do not extend it. A blocker flushes the batch on the next
@@ -155,6 +156,8 @@ codex-fleet delivery engine .codex-fleet/policy.json .codex-fleet/status.json --
 The optional event must still be pending for this lane and commit. Delivery
 requires a clean lane on its expected branch, matching status head, a nonempty
 required set and exact `success` on that head for every required check.
+The cleanliness check includes checked-out submodules even when Git is
+configured to ignore their changes.
 With no review, it recommends the first available independent reviewer in route
 order. Each active reviewer occupies one slot. Include committed spend in
 `spent`. A new review requires a free slot and

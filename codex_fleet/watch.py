@@ -63,22 +63,23 @@ class Inbox:
     def ingest(self, events: list[Event], now: float) -> int:
         inserted = 0
         with self.db:
+            # Serialize the ID lookup and insert across concurrent producers.
+            self.db.execute("BEGIN IMMEDIATE")
             for event in events:
-                if event.actor == self.identity:
-                    continue
-                row = self.db.execute(
-                    "INSERT INTO events (id,kind,lane,actor,head,received) VALUES (?,?,?,?,?,?) "
-                    "ON CONFLICT(id) DO NOTHING",
-                    (event.id, event.kind, event.lane, event.actor, event.head, now),
-                )
-                if row.rowcount:
-                    inserted += 1
-                else:
-                    stored = self.db.execute(
-                        "SELECT id,kind,lane,actor,head FROM events WHERE id=?", (event.id,)
-                    ).fetchone()
+                stored = self.db.execute(
+                    "SELECT id,kind,lane,actor,head FROM events WHERE id=?", (event.id,)
+                ).fetchone()
+                if stored is not None:
                     if Event(*stored) != event:
                         raise ValueError("event ID reused for different content")
+                    continue
+                if event.actor == self.identity:
+                    continue
+                self.db.execute(
+                    "INSERT INTO events (id,kind,lane,actor,head,received) VALUES (?,?,?,?,?,?)",
+                    (event.id, event.kind, event.lane, event.actor, event.head, now),
+                )
+                inserted += 1
         return inserted
 
     def pending(self) -> list[Event]:

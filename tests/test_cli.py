@@ -113,6 +113,35 @@ else:
         self.assertEqual(self.cli("watch", "pending")["pending"], [event])
         self.cli("watch", "run", "--until", "0", code=0, empty=True)
 
+    def test_delivery_rejects_changed_submodule_even_when_ignored(self):
+        self.cli("fleet", "create", "engine")
+        lane = ("-C", str(self.lane))
+        dependency = ("-C", str(self.lane / "dep"))
+        commit = ("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                  "commit", "--allow-empty", "-m")
+        self.git(*lane, "init", "-b", "base", "dep")
+        self.git(*dependency, *commit, "pinned")
+        self.git(*lane, "submodule", "add", "./dep", "dep")
+        self.git(*lane, *commit, "pin dependency")
+        self.git(*lane, "config", "submodule.dep.ignore", "all")
+        head = self.git(*lane, "rev-parse", "HEAD")
+        policy = dict(routes={"engine": ["peer"]}, slots=1, budget=8, reserve=2, required=["test"])
+        status = dict(head=head, author="dev", spent=2, cost=4, active=[],
+                      review=dict(reviewer="peer", verdict="READY", head=head),
+                      checks={"test": dict(result="success", head=head)})
+        (self.root / "policy").write_text(json.dumps(policy))
+        (self.root / "status").write_text(json.dumps(status))
+        delivery = ("delivery", "engine", "policy", "status")
+        self.assertEqual(self.cli(*delivery)["action"], "operator-decision")
+
+        self.git(*dependency, *commit, "advance dependency")
+        self.assertNotEqual(self.git(*dependency, "rev-parse", "HEAD"),
+                            self.git(*lane, "rev-parse", "HEAD:dep"))
+        self.assertEqual(self.git(*lane, "status", "--porcelain"), "")
+        result = self.cli(*delivery, code=2)
+        self.assertEqual(result["action"], "hold")
+        self.assertIn("uncommitted", result["error"])
+
     def test_pending_event_to_advice_requires_current_lane_head(self):
         self.cli("fleet", "create", "engine")
         self.cli("watch", "init", "--self", "operator")
