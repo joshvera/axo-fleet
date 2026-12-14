@@ -57,6 +57,16 @@ that snapshots Git fails inside the lane's sandbox. The profile extends
 lane's own. Only that lane's Codex loads it. Fleet records it in the `create`
 output, and you delete it with the worktree.
 
+`fleet create --full-access` writes a profile that turns the sandbox off for
+that lane instead (`default_permissions = ":danger-full-access"`), and
+`fleet launch` then also passes `-s danger-full-access`, because Codex ignored
+a profile's permissions when resuming a lane. Use it only for work Seatbelt
+cannot host: Chrome, for example, can neither start its own sandbox nor
+register its Mach ports inside it, so it crashes before rendering anything.
+The lane's Codex can then write anywhere you can. To resume such a lane by
+hand, pass both `-p <profile>` and `-s danger-full-access` (Codex refuses `-s`
+together with `--approve-for-me`).
+
 Use `--model` and `--effort` together or separately to override Codex defaults
 for one launch without editing your config. Model names start with a lowercase
 letter or digit and can include dots, underscores and hyphens (128 characters

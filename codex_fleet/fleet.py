@@ -6,8 +6,12 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import tomllib
 
 from .inputs import lane, model_name, sha, token
+
+
+FULL_ACCESS = ":danger-full-access"
 
 
 def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False) -> str:
@@ -55,7 +59,16 @@ class Lane:
     def profile_path(self) -> Path:
         return codex_home() / f"{self.profile}.config.toml"
 
-    def create(self, preview: bool) -> dict:
+    @property
+    def full_access(self) -> bool:
+        """Whether this lane's profile turns the Codex sandbox off."""
+        try:
+            config = tomllib.loads(self.profile_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        return config.get("default_permissions") == FULL_ACCESS
+
+    def create(self, preview: bool, full_access: bool = False) -> dict:
         head = sha(git(self.root, "rev-parse", "--verify", "HEAD"))
         if self.path.exists() or self.path.is_symlink():
             raise ValueError("worktree destination already exists")
@@ -67,24 +80,31 @@ class Lane:
                     "git twig new failed. Check git twig --version and inspect "
                     "git worktree list before retrying."
                 ) from exc
-            self.write_profile()
+            self.write_profile(full_access)
         return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview,
-                "codex_profile": self.profile}
+                "codex_profile": self.profile, "full_access": full_access}
 
-    def write_profile(self) -> None:
+    def write_profile(self, full_access: bool = False) -> None:
         """Let only this lane's Codex write its own Git metadata.
 
         A Twig worktree keeps its Git directory under the main checkout, outside the
         lane. Codex keeps that directory read-only unless a permission profile names
         its exact path, so `git add` and `projections compare` fail inside the sandbox.
         Launch selects this file with `codex -p`; other Codex sessions never load it.
+
+        A full-access lane gets no sandbox at all instead, for work Seatbelt cannot
+        host, such as starting Chrome to render.
         """
+        header = (f"# Written by codex-fleet for {json.dumps(str(self.path))}.\n"
+                  "# Delete it once the lane is gone.\n")
+        if full_access:
+            self.write_text(header + f"default_permissions = {json.dumps(FULL_ACCESS)}\n")
+            return
         common = git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
         gitdir = git(self.path, "rev-parse", "--absolute-git-dir")
         name = json.dumps(self.profile)
         text = (
-            f"# Written by codex-fleet for {json.dumps(str(self.path))}.\n"
-            "# Delete it once the lane is gone.\n"
+            header +
             f"default_permissions = {name}\n\n"
             f"[permissions.{name}]\n"
             'extends = ":workspace"\n\n'
@@ -92,6 +112,9 @@ class Lane:
             f"{json.dumps(common)} = \"write\"\n"
             f"{json.dumps(gitdir)} = \"write\"\n"
         )
+        self.write_text(text)
+
+    def write_text(self, text: str) -> None:
         target = self.profile_path
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".codex-fleet-")
@@ -149,6 +172,10 @@ class Rex:
                      worktree.name, "--", "codex"]
             if worktree.profile_path.is_file():
                 argv += ["-p", worktree.profile]
+                if worktree.full_access:
+                    # Codex 0.177 ignored a profile's default_permissions when resuming
+                    # a lane, so name the mode on the command line as well.
+                    argv += ["-s", "danger-full-access"]
             if model is not None:
                 argv += ["-m", model_name(model)]
             if effort is not None:

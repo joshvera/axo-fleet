@@ -191,6 +191,24 @@ else:
         })
         self.assertEqual(list(codex.iterdir()), [codex / f"{name}.config.toml"])
 
+    def test_full_access_lane_turns_the_sandbox_off_for_that_lane_only(self):
+        import tomllib
+        codex = Path(self.env["HOME"]) / ".codex"
+        created = self.cli("fleet", "create", "renderer", "--full-access")
+        self.assertTrue(created["full_access"])
+        name = created["codex_profile"]
+        config = tomllib.loads((codex / f"{name}.config.toml").read_text())
+        self.assertEqual(config, {"default_permissions": ":danger-full-access"})
+        preview = self.cli("fleet", "--rex", "rex", "launch", "renderer", "--session", "s",
+                           "--preview")
+        self.assertEqual(preview["preview"][-6:],
+                         ["--", "codex", "-p", name, "-s", "danger-full-access"])
+
+        self.assertFalse(self.cli("fleet", "create", "engine")["full_access"])
+        preview = self.cli("fleet", "--rex", "rex", "launch", "engine", "--session", "s",
+                           "--preview")
+        self.assertNotIn("-s", preview["preview"])
+
     def test_codex_home_overrides_where_the_profile_goes(self):
         codex = self.root.parent / "codex home"
         self.env["CODEX_HOME"] = str(codex)

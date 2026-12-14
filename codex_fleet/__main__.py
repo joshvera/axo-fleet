@@ -31,6 +31,10 @@ def parser() -> argparse.ArgumentParser:
     create = commands.add_parser("create", help="branch from local HEAD into a sibling worktree")
     create.add_argument("name")
     create.add_argument("--preview", action="store_true")
+    create.add_argument(
+        "--full-access", action="store_true",
+        help="run this lane's Codex without a sandbox (for example, to start a browser)",
+    )
     commands.add_parser("doctor", help="probe Rex help; send needs --submit (Rex 1.0.2-preview.2+)")
     for action in Rex.REQUIRED:
         sub = commands.add_parser(action, allow_abbrev=False)
@@ -82,7 +86,7 @@ def emit(value: dict) -> None:
 def dispatch(args: argparse.Namespace) -> None:
     if args.group == "fleet":
         if args.action == "create":
-            emit(Lane(Path.cwd(), args.name).create(args.preview))
+            emit(Lane(Path.cwd(), args.name).create(args.preview, args.full_access))
             return
         rex = Rex(args.rex)
         if args.action == "doctor":
