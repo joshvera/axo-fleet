@@ -26,7 +26,7 @@ def parser() -> argparse.ArgumentParser:
     create = commands.add_parser("create", help="branch from local HEAD into a sibling worktree")
     create.add_argument("name")
     create.add_argument("--preview", action="store_true")
-    commands.add_parser("doctor", help="probe Rex help, including send --submit")
+    commands.add_parser("doctor", help="probe Rex help; send needs --submit (Rex 1.0.2-preview.2+)")
     for action in Rex.REQUIRED:
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("--session", required=True)

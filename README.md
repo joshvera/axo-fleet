@@ -47,8 +47,15 @@ letters, digits, hyphens or underscores, starting with a letter. Fleet leaves
 cleanup to you. If Twig fails, check `git worktree list` and the destination
 before retrying.
 
-Rex is optional. With a trusted executable installed, probe its help first.
-These examples keep the terminal operations in preview mode.
+Only `fleet launch`, `list`, `capture`, `send` and `doctor` call Rex.
+`fleet create`, Watch, `check-bundle` and `delivery` run without it. The Rex
+commands need a Rex CLI whose `send` has `--submit`, which 1.0.1 lacks
+(tested with 1.0.2-preview.2). `fleet launch` also starts `codex` from PATH,
+so it needs the Codex CLI. The macOS app does not put `rex` on PATH. Pass
+its path with `--rex`, for example
+`--rex "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"`.
+Probe its help first. These examples keep the terminal operations in
+preview mode.
 
 ```sh
 codex-fleet fleet --rex rex doctor
@@ -57,8 +64,8 @@ codex-fleet fleet capture --session demo --block block:example --preview
 codex-fleet fleet send --session demo --block block:example --message 'Review the current change' --preview
 ```
 
-For live use, remove `--preview` after checking the target. Rex needs
-`send --submit`. Handle trust prompts yourself. Fleet passes PATH and fixed
+For live use, remove `--preview` after checking the target. Handle trust
+prompts yourself. Fleet passes PATH and fixed
 process settings, plus HOME for Rex socket discovery. It omits credentials,
 REX_SERVER and ambient selectors. Help probes only check available flags.
 
