@@ -47,6 +47,16 @@ letters, digits, hyphens or underscores, starting with a letter. Fleet leaves
 cleanup to you. If Twig fails, check `git worktree list` and the destination
 before retrying.
 
+`fleet create` also writes a Codex permission profile for the lane,
+`$CODEX_HOME/fleet-<name>-<hash>.config.toml` (`~/.codex` by default), and
+`fleet launch` starts Codex with `-p` on it. A Twig worktree keeps its Git
+directory under the main checkout, and Codex keeps that directory read-only
+unless a profile names its exact path, so without it `git add` or a command
+that snapshots Git fails inside the lane's sandbox. The profile extends
+`:workspace` and adds write access to the repository's Git directory and the
+lane's own. Only that lane's Codex loads it. Fleet records it in the `create`
+output, and you delete it with the worktree.
+
 Use `--model` and `--effort` together or separately to override Codex defaults
 for one launch without editing your config. Model names start with a lowercase
 letter or digit and can include dots, underscores and hyphens (128 characters

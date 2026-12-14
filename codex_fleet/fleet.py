@@ -1,8 +1,11 @@
 """Local Git operations and an explicit, argv-only Rex boundary."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from .inputs import lane, model_name, sha, token
 
@@ -30,6 +33,13 @@ def git(directory: Path, *args: str) -> str:
                     *args], directory).rstrip("\n")
 
 
+def codex_home() -> Path:
+    configured = os.environ.get("CODEX_HOME", "")
+    if configured and Path(configured).is_absolute():
+        return Path(configured)
+    return Path.home() / ".codex"
+
+
 class Lane:
     def __init__(self, root: Path, name: str):
         self.name = lane(name)
@@ -38,6 +48,12 @@ class Lane:
             raise ValueError("run from the repository root")
         self.path = self.root.with_name(f"{self.root.name}.fleet-{name}")
         self.branch = f"fleet/{name}"
+        digest = hashlib.sha256(str(self.path).encode()).hexdigest()[:8]
+        self.profile = f"fleet-{self.name}-{digest}"
+
+    @property
+    def profile_path(self) -> Path:
+        return codex_home() / f"{self.profile}.config.toml"
 
     def create(self, preview: bool) -> dict:
         head = sha(git(self.root, "rev-parse", "--verify", "HEAD"))
@@ -51,7 +67,41 @@ class Lane:
                     "git twig new failed. Check git twig --version and inspect "
                     "git worktree list before retrying."
                 ) from exc
-        return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview}
+            self.write_profile()
+        return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview,
+                "codex_profile": self.profile}
+
+    def write_profile(self) -> None:
+        """Let only this lane's Codex write its own Git metadata.
+
+        A Twig worktree keeps its Git directory under the main checkout, outside the
+        lane. Codex keeps that directory read-only unless a permission profile names
+        its exact path, so `git add` and `projections compare` fail inside the sandbox.
+        Launch selects this file with `codex -p`; other Codex sessions never load it.
+        """
+        common = git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        gitdir = git(self.path, "rev-parse", "--absolute-git-dir")
+        name = json.dumps(self.profile)
+        text = (
+            f"# Written by codex-fleet for {json.dumps(str(self.path))}.\n"
+            "# Delete it once the lane is gone.\n"
+            f"default_permissions = {name}\n\n"
+            f"[permissions.{name}]\n"
+            'extends = ":workspace"\n\n'
+            f"[permissions.{name}.filesystem]\n"
+            f"{json.dumps(common)} = \"write\"\n"
+            f"{json.dumps(gitdir)} = \"write\"\n"
+        )
+        target = self.profile_path
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".codex-fleet-")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(text)
+            os.replace(temporary, target)
+        except BaseException:
+            os.unlink(temporary)
+            raise
 
     def head(self, *, clean: bool = False) -> str:
         if self.path.is_symlink() or not self.path.is_dir():
@@ -97,6 +147,8 @@ class Rex:
             worktree.head()
             argv += ["--cwd", str(worktree.path), "--shell", "none", "--json",
                      worktree.name, "--", "codex"]
+            if worktree.profile_path.is_file():
+                argv += ["-p", worktree.profile]
             if model is not None:
                 argv += ["-m", model_name(model)]
             if effort is not None:

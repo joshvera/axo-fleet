@@ -172,6 +172,39 @@ else:
         self.assertEqual(child["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(child["GIT_NO_LAZY_FETCH"], "1")
 
+    def test_create_writes_a_codex_profile_for_only_this_lanes_git_metadata(self):
+        import tomllib
+        preview = self.cli("fleet", "create", "engine", "--preview")
+        codex = Path(self.env["HOME"]) / ".codex"
+        self.assertFalse(codex.exists())
+        created = self.cli("fleet", "create", "engine")
+        self.assertEqual(created["codex_profile"], preview["codex_profile"])
+        name = created["codex_profile"]
+        config = tomllib.loads((codex / f"{name}.config.toml").read_text())
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        gitdir = self.git("-C", str(self.lane), "rev-parse", "--absolute-git-dir")
+        self.assertNotEqual(common, gitdir)
+        self.assertEqual(config, {
+            "default_permissions": name,
+            "permissions": {name: {"extends": ":workspace",
+                                   "filesystem": {common: "write", gitdir: "write"}}},
+        })
+        self.assertEqual(list(codex.iterdir()), [codex / f"{name}.config.toml"])
+
+    def test_codex_home_overrides_where_the_profile_goes(self):
+        codex = self.root.parent / "codex home"
+        self.env["CODEX_HOME"] = str(codex)
+        name = self.cli("fleet", "create", "engine")["codex_profile"]
+        self.assertTrue((codex / f"{name}.config.toml").is_file())
+        self.assertFalse((Path(self.env["HOME"]) / ".codex").exists())
+
+    def test_launch_without_a_profile_starts_plain_codex(self):
+        self.cli("fleet", "create", "engine")
+        for config in (Path(self.env["HOME"]) / ".codex").iterdir():
+            config.unlink()
+        preview = self.cli("fleet", "--rex", "rex", "launch", "engine", "--session", "s", "--preview")
+        self.assertEqual(preview["preview"][-2:], ["--", "codex"])
+
     def test_launch_rejects_invalid_overrides_before_rex(self):
         self.cli("fleet", "create", "engine")
         (self.root / "window").write_text("open('rex-called', 'w').close()")
@@ -188,10 +221,10 @@ else:
         self.assertFalse((self.root / "rex-called").exists())
 
     def test_fake_rex_argv_environment_and_missing_capability(self):
-        self.cli("fleet", "create", "engine")
+        profile = self.cli("fleet", "create", "engine")["codex_profile"]
         preview = self.cli("fleet", "--rex", "missing-executable", "launch", "engine",
                            "--session", "example", "--preview")
-        self.assertEqual(preview["preview"][-2:], ["--", "codex"])
+        self.assertEqual(preview["preview"][-4:], ["--", "codex", "-p", profile])
         # Use Python as the executable and these temporary scripts as its subcommands.
         fake = '''
 import json, os, sys
@@ -206,7 +239,7 @@ else:
         rex = ("fleet", "--rex", sys.executable)
         self.cli(*rex, "doctor")
         launch = ["window", "new", "--session", "s", "--cwd", str(self.lane),
-                  "--shell", "none", "--json", "engine", "--", "codex"]
+                  "--shell", "none", "--json", "engine", "--", "codex", "-p", profile]
         for options, extra in [
             ([], []),
             (["--model", "custom_1"], ["-m", "custom_1"]),
