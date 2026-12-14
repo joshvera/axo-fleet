@@ -10,6 +10,7 @@ import time
 from .inputs import fields, lane, parse, sha, token
 
 BATCH = 15
+CI_BATCH = 30
 INTERVAL = 1800
 
 
@@ -19,15 +20,21 @@ class Event:
     kind: str
     lane: str
     actor: str
-    head: str
+    head: str | None
 
     @classmethod
     def read(cls, value: object) -> "Event":
         data = fields(value, "id kind lane actor head")
-        if data["kind"] not in ("agent", "ci", "blocker"):
-            raise ValueError("expected agent, ci or blocker")
+        if data["kind"] == "signal":
+            if data["head"] is not None:
+                raise ValueError("signal requires a null head")
+            head = None
+        elif data["kind"] in ("agent", "ci", "blocker"):
+            head = sha(data["head"])
+        else:
+            raise ValueError("expected agent, ci, blocker or signal")
         return cls(token(data["id"]), data["kind"], lane(data["lane"]),
-                   token(data["actor"]), sha(data["head"]))
+                   token(data["actor"]), head)
 
 
 class Inbox:
@@ -36,7 +43,7 @@ class Inbox:
         path = directory / "watch.db"
         if identity is not None:
             token(identity)
-            directory.mkdir(exist_ok=True)
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         elif not path.is_file():
             raise ValueError("run watch init first")
         self.db = sqlite3.connect(path)
@@ -87,6 +94,29 @@ class Inbox:
             "SELECT id,kind,lane,actor,head FROM events WHERE handled=0 ORDER BY received,rowid"
         )]
 
+    def brief(self, now: float, queue: object) -> dict:
+        if not isinstance(queue, list):
+            raise ValueError("queue must be an array")
+        tasks = {}
+        for item in queue:
+            entry = fields(item, "lane head tasks")
+            key = lane(entry["lane"]), sha(entry["head"])
+            if key in tasks or not isinstance(entry["tasks"], list):
+                raise ValueError("expected one task list per lane and head")
+            tasks[key] = [token(task) for task in entry["tasks"]]
+
+        groups = {}
+        rows = self.db.execute(
+            "SELECT id,kind,lane,head,received FROM events WHERE handled=0 ORDER BY received,rowid"
+        ).fetchall()
+        for key, kind, name, head, _ in rows:
+            pair = name, head
+            group = groups.setdefault(pair, dict(lane=name, head=head, events={},
+                                                 tasks=tasks.get(pair, [])))
+            group["events"].setdefault(kind, []).append(key)
+        age = max(0, int(now - rows[0][-1])) if rows else 0
+        return dict(pending=len(rows), oldest_seconds=age, groups=list(groups.values()))
+
     def ack(self, ids: list[str]) -> None:
         with self.db:
             for key in ids:
@@ -104,7 +134,7 @@ class Inbox:
 
     def run(self, emit: Callable[[dict], None], cancelled: Callable[[], bool], *,
             snapshot: Path | None = None, until: int | None = None, once: bool = False,
-            wall: Callable[[], float] = time.time, clock: Callable[[], float] = time.monotonic,
+            compact: bool = False, wall: Callable[[], float] = time.time, clock: Callable[[], float] = time.monotonic,
             wait: Callable[[float], object] = time.sleep) -> None:
         def stopped() -> bool:
             return cancelled() or (until is not None and wall() >= until)
@@ -113,8 +143,9 @@ class Inbox:
             # A new listener replays everything still pending, with its original arrival time.
             announced: set[str] = set()
             reconcile_at = clock()
+            follow_up = float("inf")
             while not stopped():
-                if clock() >= reconcile_at:
+                if clock() >= min(reconcile_at, follow_up):
                     added = 0
                     if snapshot is not None:
                         data = parse(snapshot.read_text(encoding="utf-8"))
@@ -124,8 +155,13 @@ class Inbox:
                     pending = self.pending()
                     if stopped():
                         return
-                    emit({"type": "reconcile", "added": added, "pending": [e.id for e in pending]})
-                    reconcile_at += INTERVAL
+                    report = {"type": "reconcile", "added": added, "pending": [e.id for e in pending]}
+                    if compact:
+                        report["prompt"] = "$fleet-delivery reconcile"
+                    emit(report)
+                    if clock() >= reconcile_at:
+                        reconcile_at += INTERVAL
+                    follow_up = float("inf")
 
                 rows = self.db.execute(
                     "SELECT id,kind,lane,actor,head,received FROM events "
@@ -135,12 +171,19 @@ class Inbox:
                 fresh = [row for row in rows if row[0] not in announced]
                 delay = 0.25
                 if fresh:
-                    remaining = fresh[0][-1] + BATCH - wall()
-                    if remaining <= 0 or any(row[1] == "blocker" for row in fresh):
+                    remaining = fresh[0][-1] + (CI_BATCH if compact else BATCH) - wall()
+                    blocked = any(row[1] == "blocker" for row in fresh)
+                    if remaining <= 0 or blocked or (compact and any(r[1] in ("agent", "signal") for r in fresh)):
                         events = [Event(*row[:-1]) for row in fresh]
                         if stopped():
                             return
-                        emit({"type": "wake", "events": [asdict(e) for e in events]})
+                        if compact:
+                            if blocked:
+                                follow_up = min(follow_up, clock() + INTERVAL / 2)
+                            emit({"type": "wake", "prompt": "$fleet-delivery delta",
+                                  "ids": [e.id for e in events]})
+                        else:
+                            emit({"type": "wake", "events": [asdict(e) for e in events]})
                         announced.update(e.id for e in events)
                         if once:
                             return
@@ -149,4 +192,4 @@ class Inbox:
                 if until is not None:
                     delay = min(delay, until - wall())
                 if not stopped():
-                    wait(max(0, min(delay, reconcile_at - clock())))
+                    wait(max(0, min(delay, min(reconcile_at, follow_up) - clock())))

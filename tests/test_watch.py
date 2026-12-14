@@ -35,6 +35,43 @@ class WatchTests(unittest.TestCase):
         return [(t, [e["id"] for e in msg["events"]])
                 for t, msg in self.messages if msg["type"] == "wake"]
 
+    def test_signal_preserves_turn_without_claiming_a_revision(self):
+        record = dict(vars(event("turn7")), kind="signal", head=None)
+        self.box.ingest([Event.read(record)], 0)
+        self.run_loop(compact=True, once=True, until=31)
+        self.assertEqual(self.messages[-1][0], 0)
+        with closing(Inbox(self.path)) as reopened:
+            self.assertEqual(reopened.pending(), [Event(**record)])
+            self.assertEqual(reopened.brief(17, [dict(lane="engine", head="a"*40, tasks=["next"])])
+                             ["groups"][0]["tasks"], [])
+        for invalid in (dict(record, kind="agent"), dict(record, head="a"*40)):
+            with self.assertRaises(ValueError):
+                Event.read(invalid)
+
+    def test_compact_wakes_and_follow_up(self):
+        self.box.ingest([event("done"), event("urgent", "blocker")], 0)
+        self.run_loop(compact=True, until=1801)
+        self.assertEqual([t for t, msg in self.messages if msg["type"] == "reconcile"],
+                         [0, 900, 1800])
+        self.assertEqual([msg for _, msg in self.messages if msg["type"] == "wake"],
+                         [{"type": "wake", "prompt": "$fleet-delivery delta",
+                           "ids": ["done", "urgent"]}])
+        self.assertEqual(len(self.box.pending()), 2)
+
+    def test_compact_ci_deadline_survives_restart(self):
+        self.box.ingest([event("build", "ci")], 0)
+        self.run_loop(compact=True, until=20)
+        self.box.ingest([event("test", "ci")], 20)
+        self.run_loop(compact=True, once=True, until=40)
+        self.assertEqual([(t, msg["ids"]) for t, msg in self.messages if msg["type"] == "wake"],
+                         [(30, ["build", "test"])])
+
+    def test_compact_agent_flushes_ci_immediately(self):
+        self.box.ingest([event("build", "ci"), event("done")], 0)
+        self.run_loop(compact=True, once=True, until=31)
+        self.assertEqual(self.messages[-1][0], 0)
+        self.assertEqual(self.messages[-1][1]["ids"], ["build", "done"])
+
     def test_stable_ids_distinguish_turns_and_survive_ack_and_restart(self):
         first, second = event("agent:1"), event("agent:2")
         self.assertEqual(self.box.ingest([first, first, event("echo", actor="operator"), second], 0), 2)

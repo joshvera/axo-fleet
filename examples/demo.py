@@ -14,9 +14,9 @@ def demo(repo: Path) -> None:
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
     def cli(*args: str, data: dict | None = None) -> dict:
-        print(">", "codex-fleet", *args, flush=True)
+        print(">", "codex-fleet", "--state", ".codex-fleet", *args, flush=True)
         output = subprocess.check_output(
-            [sys.executable, "-B", "-P", "-m", "codex_fleet", *args], input=json.dumps(data),
+            [sys.executable, "-B", "-P", "-m", "codex_fleet", "--state", ".codex-fleet", *args], input=json.dumps(data),
             cwd=repo, env=env, timeout=25, text=True,
         )
         print(output, end="")

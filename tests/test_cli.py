@@ -19,7 +19,7 @@ class CliTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / "test repo"
         self.root.mkdir()
-        self.env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
+        self.env = {"HOME": str(self.root.parent / "home"), "PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                     "EXAMPLE_AMBIENT": "must not pass"}
         self.git("init", "-b", "base")
@@ -41,6 +41,46 @@ class CliTests(unittest.TestCase):
             self.assertEqual(p.stdout, "")
             return
         return json.loads(p.stdout)
+
+    def test_inbox_paths_and_legacy_recovery(self):
+        current = Path(self.cli("watch", "path")["state"])
+        self.assertTrue(current.is_relative_to(self.env["HOME"]))
+        self.cli("watch", "init", "--self", "owner")
+        self.assertEqual(current.stat().st_mode & 0o077, 0)
+        legacy = self.root / ".codex-fleet"
+        self.cli("--state", str(legacy), "watch", "init", "--self", "old")
+        self.assertIn("two inboxes", self.cli("watch", "pending", code=2)["error"])
+        self.env["HOME"] = str(self.root.parent / "alternate")
+        self.assertEqual(self.cli("watch", "path")["state"], str(legacy))
+        self.assertEqual(self.cli("watch", "pending")["pending"], [])
+
+    def test_platform_state_paths(self):
+        from codex_fleet.state import default_state
+        with patch.dict(os.environ, HOME="/home/example", XDG_STATE_HOME="/custom"):
+            with patch.object(sys, "platform", "linux"):
+                self.assertEqual(default_state().parent, Path("/custom/codex-fleet"))
+                os.environ["XDG_STATE_HOME"] = "relative"
+                self.assertEqual(default_state().parent, Path("/home/example/.local/state/codex-fleet"))
+            with patch.object(sys, "platform", "darwin"):
+                self.assertEqual(default_state().parent,
+                                 Path("/home/example/Library/Application Support/codex-fleet"))
+
+    def test_brief_keeps_heads_separate_and_does_not_ack(self):
+        self.cli("watch", "init", "--self", "operator")
+        queue = self.root / "queue.json"
+        queue.write_text(json.dumps([{"lane":"engine", "head":self.head, "tasks":["lint","review"]}]))
+        for key, head in [("first",self.head), ("second",self.head), ("third","a"*40)]:
+            self.cli("watch", "ingest", data=dict(id=key, head=head, lane="engine",
+                                                  kind="agent", actor="dev"))
+        brief = self.cli("watch", "brief", "--queue", str(queue))
+        self.assertEqual(brief["pending"], 3)
+        self.assertEqual(brief["groups"][0]["events"], {"agent":["first","second"]})
+        self.assertEqual(brief["groups"][0]["tasks"], ["lint","review"])
+        self.assertEqual(brief["groups"][1]["tasks"], [])
+        self.assertGreaterEqual(brief["oldest_seconds"], 0)
+        queue.write_text('[{"lane":"engine","head":"bad","tasks":[]}]')
+        self.cli("watch", "brief", "--queue", str(queue), code=2)
+        self.assertEqual(len(self.cli("watch", "pending")["pending"]), 3)
 
     def test_shared_hook_filters_before_id_lookup_and_keeps_pending(self):
         self.cli("watch", "init", "--self", "operator")
@@ -226,6 +266,9 @@ else:
         (self.root / "policy").write_text(json.dumps(policy))
         (self.root / "status").write_text(json.dumps(status))
         delivery = ("delivery", "engine", "policy", "status", "--event", "ci:1")
+        self.cli("watch", "ingest", data=dict(event, id="signal:1", kind="signal", head=None))
+        self.cli(*delivery[:-1], "signal:1", code=2)
+        self.cli("watch", "ack", "signal:1")
         self.assertEqual(self.cli(*delivery)["action"], "request-review")
         status["review"] = dict(reviewer="peer", verdict="READY", head=self.head)
         (self.root / "status").write_text(json.dumps(status))
