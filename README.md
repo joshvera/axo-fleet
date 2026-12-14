@@ -1,29 +1,12 @@
 # codex-fleet
 
-Run coding agents in separate Git worktrees and keep track of which changes
-are ready for a human decision.
+Run coding agents in separate Git worktrees. Track unfinished work across
+restarts and check that CI and independent review cover the current commit.
 
-## Why use a fleet?
-
-One agent finishes a fix while another is waiting for CI. A reviewer approves
-the fix, then the author pushes one more commit. Which work can move forward,
-and which commit did the reviewer actually see?
-
-Give one conversation the job of coordinating the work. **We recommend
-Claude Projects** for this role. Keep the goal, lane assignments, and review
-rules together in a project so you can pick up the work across conversations.
-A dedicated **Codex delivery thread** can run the same loop from a checkout
-with terminal access.
-
-For example, the orchestrator can assign the fix to one lane, ask a different
-agent to review it, and check the result against the current commit. If the
-author pushes again, the old review no longer counts. [Fleet](#fleet) creates
-the worktrees, [Watch](#watch) keeps unfinished events across restarts, and
-[Delivery](#delivery) checks the evidence you supply for that commit.
-
-The CLI runs locally. Run it yourself or give the orchestrator access through
-a terminal you control. There is no built-in connection to Claude Projects or
-Codex conversations. You decide what to push or merge.
+We recommend **Claude Projects** for coordinating lanes, or a dedicated
+**Codex delivery thread** with terminal access. Keep the goal, assignments
+and review rules in one conversation. Run the CLI locally. You control
+terminal access, pushes and merges.
 
 ## Try it offline
 
@@ -38,18 +21,14 @@ python3 examples/demo.py
 python3 -m unittest discover -s tests -v
 ```
 
-[The demo](examples/demo.py) creates a disposable repository, branches a lane,
-previews a launch and ingests synthetic agent and CI events. Allow 15 seconds
-for the real listener. You should see one wake, `request-review`, then
-`operator-decision` after a simulated independent review, and an empty inbox
-after acknowledgement. It never runs Rex or Codex.
+[The demo](examples/demo.py) uses a disposable repo and simulated inputs.
+After about 15 seconds, expect a wake, a review request and an operator
+decision. It needs neither Rex nor Codex.
 
-Below, `codex-fleet` is the packaged console command. Substitute
-`python3 -m codex_fleet` in this checkout. To use a separate project without
-installing, put this checkout on PYTHONPATH and run `python3 -P -m codex_fleet`
-from the target repository root. Only use trusted repositories, local state
-directories, executables and search paths. Git worktrees share the object
-database and configuration. They isolate checkouts. Run untrusted code in a separate sandbox.
+Use `python3 -m codex_fleet` in place of `codex-fleet` from this checkout.
+For another trusted repo, put this checkout on `PYTHONPATH` and run
+`python3 -P -m codex_fleet` from that repo. Worktrees share Git objects
+and config. Sandbox untrusted code separately.
 
 ## Fleet
 
@@ -59,17 +38,11 @@ codex-fleet fleet create engine
 codex-fleet fleet launch engine --session demo --preview
 ```
 
-Twig creates ordinary linked Git worktrees. It shares file data through
-copy-on-write where supported and can delegate to Git elsewhere. If Twig
-fails, Fleet stops. Inspect `git worktree list` and the destination before
-retrying because creation may have partially succeeded.
-
-Creation starts at the current local commit, excluding uncommitted edits. In
-a repository named `project`, the result is a sibling `project.fleet-engine`
-on a new `fleet/engine` branch. Names start with a lowercase letter and use up
-to 48 lowercase letters, digits, hyphens or underscores. Existing destinations
-and branches are never overwritten. Git makes the final branch availability
-check during creation. Fleet leaves cleanup to the operator.
+In `project`, this creates a sibling `project.fleet-engine` on `fleet/engine`
+at the local commit, excluding uncommitted edits. Use up to 48 lowercase
+letters, digits, hyphens or underscores, starting with a letter. Fleet leaves
+cleanup to you. If Twig fails, check `git worktree list` and the destination
+before retrying.
 
 Rex is optional. With a trusted executable installed, probe its help first.
 These examples keep the terminal operations in preview mode.
@@ -81,25 +54,14 @@ codex-fleet fleet capture --session demo --block block:example --preview
 codex-fleet fleet send --session demo --block block:example --message 'Review the current change' --preview
 ```
 
-Remove `--preview` only for an intended live operation. Set `--rex` before the
-action to select a different executable. Launch uses `window new` with
-`--shell none` and direct `codex` argv in the checked lane. Handle any trust
-prompts yourself. List uses `block ls`. Each live action checks its own help
-flags. Send requires `send --submit` and fails if unavailable. There is no
-keystroke fallback. Help checks cannot verify server behavior.
+For live use, remove `--preview` after checking the target. Rex needs
+`send --submit`. Handle trust prompts yourself. Fleet passes PATH and fixed
+process settings, plus HOME for Rex socket discovery. It omits credentials,
+REX_SERVER and ambient selectors. Help probes only check available flags.
 
-**Send submits text to a terminal.** Verify the block is the intended agent
-and is waiting for input. A shell could execute the message. Supply only
-trusted, single-line operator text. Never paste event payloads, captured output
-or secrets into send. Arguments can be visible in process listings. Live output
-is returned as a JSON string under `output` and may be sensitive.
-
-Fleet passes `PATH` and fixed process settings to Git and Rex. Only Rex
-commands and their help probes also receive `HOME` when set, so Rex can
-locate the user's local server socket. If socket discovery fails, check
-that the invoking process has the intended `HOME`. Fleet does not forward
-`REX_SERVER`, session or block selectors, or credential variables. A running
-Rex server controls its own environment.
+**A shell could execute your message.** Confirm the block is an idle agent.
+Send only trusted single-line text. Keep secrets, events and captured output
+out of arguments. Process listings and returned output may expose them.
 
 ## Watch
 
@@ -125,6 +87,21 @@ head with the actual lane commit.
 codex-fleet watch ingest < .codex-fleet/event.json
 codex-fleet watch pending
 ```
+
+If several threads share a hook, pin the expected thread in the hook's
+configuration. Here the hook receives a notification with a thread ID and
+a five-field event on stdin.
+
+```sh
+codex-fleet watch ingest --expect-thread worker-7 <<'JSON'
+{"thread":"worker-7","event":{"id":"agent:engine:turn8","actor":"dev","kind":"agent","lane":"engine","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+JSON
+```
+
+Other thread IDs return `{"added":0,"ignored":"foreign-thread"}` before event ID lookup.
+Missing or invalid thread IDs fail. This filter applies only to that invocation.
+Snapshots still take plain events. Use trusted producers, since IDs do not
+authenticate a sender.
 
 * Use `agent` for a completed turn, `ci` for a CI observation and `blocker`
   for an urgent interruption. All five fields are mandatory. Free text and

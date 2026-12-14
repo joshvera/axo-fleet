@@ -42,6 +42,23 @@ class CliTests(unittest.TestCase):
             return
         return json.loads(p.stdout)
 
+    def test_shared_hook_filters_before_id_lookup_and_keeps_pending(self):
+        self.cli("watch", "init", "--self", "operator")
+        event = dict(id="turn:1", actor="worker", lane="engine", kind="agent", head=self.head)
+        guard = ("watch", "ingest", "--expect-thread", "owner")
+        foreign = dict(thread="other", event=event)
+        self.assertEqual(self.cli(*guard, data=foreign), {"added": 0, "ignored": "foreign-thread"})
+        self.assertEqual(self.cli("watch", "pending")["pending"], [])
+        self.assertEqual(self.cli(*guard, data=dict(thread="owner", event=event)), {"added": 1})
+        conflict = dict(thread="other", event=dict(event, kind="blocker"))
+        self.assertEqual(self.cli(*guard, data=conflict)["added"], 0)
+        self.cli(*guard, data=dict(event=event), code=2)
+        self.cli(*guard, data=dict(thread=None, event=event), code=2)
+        self.cli(*guard, data=dict(thread="owner", event={}), code=2)
+        self.assertEqual(self.cli("watch", "pending")["pending"], [event])
+        self.cli("watch", "ack", event["id"])
+        self.assertEqual(self.cli(*guard, data=dict(thread="owner", event=event)), {"added": 0})
+
     def test_twig_failure_never_retries_with_a_second_checkout(self):
         binary = self.root.parent / "git-twig"
         binary.write_text("#!/bin/sh\nexit 1\n")
