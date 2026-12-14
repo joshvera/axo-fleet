@@ -47,6 +47,16 @@ letters, digits, hyphens or underscores, starting with a letter. Fleet leaves
 cleanup to you. If Twig fails, check `git worktree list` and the destination
 before retrying.
 
+Use `--model` and `--effort` together or separately to override Codex defaults
+for one launch without editing your config. Model names start with a lowercase
+letter or digit and can include dots, underscores and hyphens (128 characters
+maximum). Fleet limits effort to `low`, `medium` or `high` to control costs
+across lanes. Preview Astra at high effort with
+
+```sh
+codex-fleet fleet launch engine --session demo --model gpt-6.3-astra --effort high --preview
+```
+
 Only `fleet launch`, `list`, `capture`, `send` and `doctor` call Rex.
 `fleet create`, Watch, `check-bundle` and `delivery` run without it. The Rex
 commands need a Rex CLI whose `send` has `--submit`, which 1.0.1 lacks

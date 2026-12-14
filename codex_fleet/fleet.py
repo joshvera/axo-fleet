@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from .inputs import lane, sha, token
+from .inputs import lane, model_name, sha, token
 
 
 def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False) -> str:
@@ -87,7 +87,8 @@ class Rex:
                 raise ValueError(f"Rex {action} lacks {flag}")
 
     def invoke(self, action: str, session: str, *, worktree: Lane | None = None,
-               block: str = "", message: str = "", preview: bool = False) -> dict:
+               block: str = "", message: str = "", preview: bool = False,
+               model: str | None = None, effort: str | None = None) -> dict:
         command, _ = self.REQUIRED[action]
         argv = [self.executable, *command, "--session", token(session)]
         if action == "launch":
@@ -96,6 +97,12 @@ class Rex:
             worktree.head()
             argv += ["--cwd", str(worktree.path), "--shell", "none", "--json",
                      worktree.name, "--", "codex"]
+            if model is not None:
+                argv += ["-m", model_name(model)]
+            if effort is not None:
+                if effort not in ("low", "medium", "high"):
+                    raise ValueError("expected low, medium or high reasoning effort")
+                argv += ["-c", f"model_reasoning_effort={effort}"]
         elif action == "list":
             argv += ["--json"]
         elif action == "capture":

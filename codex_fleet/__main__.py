@@ -8,12 +8,17 @@ import sqlite3
 import subprocess
 import sys
 import time
+from typing import NoReturn
 
 from .delivery import decide
 from .fleet import Lane, Rex
 from .inputs import fields, parse, token
 from .state import inbox_path
 from .watch import Event, Inbox
+
+
+def launch_error(message: str) -> NoReturn:
+    raise ValueError(message)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -32,7 +37,14 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--session", required=True)
         sub.add_argument("--preview", action="store_true", help="print argv without calling Rex")
         if action == "launch":
+            # Option-like values can trigger a parse error before input validation.
+            sub.error = launch_error
             sub.add_argument("name")
+            sub.add_argument("--model", help="Codex model for this launch")
+            sub.add_argument(
+                "--effort", help="Reasoning effort (low, medium, high). Fleet excludes "
+                "xhigh, max, ultra and persistent to limit costs across lanes.",
+            )
         if action in ("send", "capture"):
             sub.add_argument("--block", required=True)
         if action == "send":
@@ -80,6 +92,7 @@ def dispatch(args: argparse.Namespace) -> None:
             return
         tree = Lane(Path.cwd(), args.name) if args.action == "launch" else None
         emit(rex.invoke(args.action, args.session, worktree=tree, preview=args.preview,
+                        model=getattr(args, "model", None), effort=getattr(args, "effort", None),
                         block=getattr(args, "block", ""), message=getattr(args, "message", "")))
         return
 

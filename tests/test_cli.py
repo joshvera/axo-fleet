@@ -172,6 +172,21 @@ else:
         self.assertEqual(child["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(child["GIT_NO_LAZY_FETCH"], "1")
 
+    def test_launch_rejects_invalid_overrides_before_rex(self):
+        self.cli("fleet", "create", "engine")
+        (self.root / "window").write_text("open('rex-called', 'w').close()")
+        for option in ("--model=Bad", "--model=a:b", "--model=a b", "--model=",
+                       "--model=-flag", "--effort=xhigh", "--effort="):
+            with self.subTest(option=option):
+                result = self.cli("fleet", "--rex", sys.executable, "launch", "engine",
+                                  "--session", "s", option, code=2)
+                self.assertIn("error", result)
+                self.assertFalse((self.root / "rex-called").exists())
+        result = self.cli("fleet", "--rex", sys.executable, "launch", "engine",
+                          "--session", "s", "--model", "-flag", code=2)
+        self.assertIn("error", result)
+        self.assertFalse((self.root / "rex-called").exists())
+
     def test_fake_rex_argv_environment_and_missing_capability(self):
         self.cli("fleet", "create", "engine")
         preview = self.cli("fleet", "--rex", "missing-executable", "launch", "engine",
@@ -190,9 +205,21 @@ else:
             (self.root / command).write_text(fake)
         rex = ("fleet", "--rex", sys.executable)
         self.cli(*rex, "doctor")
+        launch = ["window", "new", "--session", "s", "--cwd", str(self.lane),
+                  "--shell", "none", "--json", "engine", "--", "codex"]
+        for options, extra in [
+            ([], []),
+            (["--model", "custom_1"], ["-m", "custom_1"]),
+            (["--effort", "low"], ["-c", "model_reasoning_effort=low"]),
+            (["--model", "gpt-6.3-astra", "--effort", "high"],
+             ["-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=high"]),
+        ]:
+            with self.subTest(options=options):
+                args = (*rex, "launch", "engine", "--session", "s", *options)
+                self.assertEqual(self.cli(*args, "--preview")["preview"],
+                                 [sys.executable, *launch, *extra])
+                self.assertEqual(json.loads(self.cli(*args)["output"]), [launch + extra, None])
         for action, options, expected in [
-            ("launch", ["engine"], ["window", "new", "--session", "s", "--cwd", str(self.lane),
-                                    "--shell", "none", "--json", "engine", "--", "codex"]),
             ("list", [], ["block", "ls", "--session", "s", "--json"]),
             ("capture", ["--block", "b"], ["capture", "--session", "s", "--block", "b", "--trim"]),
         ]:

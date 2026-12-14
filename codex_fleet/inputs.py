@@ -29,6 +29,12 @@ def token(value: object) -> str:
     return value
 
 
+def model_name(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value):
+        raise ValueError("invalid model name")
+    return value
+
+
 def lane(value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", value):
         raise ValueError("expected a lowercase lane name")
