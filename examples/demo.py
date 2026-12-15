@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def demo(repo: Path) -> None:
-    env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
+    env = {"CODEX_HOME": str(repo.parent / "codex"), "PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT),
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
     def cli(*args: str, data: dict | None = None) -> dict:

@@ -172,7 +172,7 @@ else:
         self.assertEqual(child["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(child["GIT_NO_LAZY_FETCH"], "1")
 
-    def test_create_writes_a_codex_profile_for_only_this_lanes_git_metadata(self):
+    def test_create_writes_a_scoped_lane_profile(self):
         import tomllib
         preview = self.cli("fleet", "create", "engine", "--preview")
         codex = Path(self.env["HOME"]) / ".codex"
@@ -184,11 +184,15 @@ else:
         common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir")
         gitdir = self.git("-C", str(self.lane), "rev-parse", "--absolute-git-dir")
         self.assertNotEqual(common, gitdir)
-        self.assertEqual(config, {
-            "default_permissions": name,
-            "permissions": {name: {"extends": ":workspace",
-                                   "filesystem": {common: "write", gitdir: "write"}}},
-        })
+        self.assertEqual(config["default_permissions"], name)
+        profile = config["permissions"][name]
+        self.assertEqual(profile["extends"], ":read-only")
+        self.assertFalse(profile["network"]["enabled"])
+        roots = profile["filesystem"]
+        for root in (common, gitdir, str(self.lane)):
+            self.assertEqual(roots[root], "write")
+        self.assertNotIn(str(self.root), roots)
+        self.assertNotIn(str(self.root.parent), roots)
         self.assertEqual(list(codex.iterdir()), [codex / f"{name}.config.toml"])
 
     def test_full_access_lane_turns_the_sandbox_off_for_that_lane_only(self):
@@ -216,12 +220,67 @@ else:
         self.assertTrue((codex / f"{name}.config.toml").is_file())
         self.assertFalse((Path(self.env["HOME"]) / ".codex").exists())
 
-    def test_launch_without_a_profile_starts_plain_codex(self):
+    def test_launch_requires_profile_unless_read_only(self):
         self.cli("fleet", "create", "engine")
         for config in (Path(self.env["HOME"]) / ".codex").iterdir():
             config.unlink()
-        preview = self.cli("fleet", "--rex", "rex", "launch", "engine", "--session", "s", "--preview")
-        self.assertEqual(preview["preview"][-2:], ["--", "codex"])
+        cmd = ("fleet", "launch", "engine", "--session", "s", "--preview")
+        self.assertIn("profile", self.cli(*cmd, code=2)["error"])
+        self.assertEqual(self.cli(*cmd, "--read-only")["preview"][-3:], ["codex", "-s", "read-only"])
+
+    def test_profile_preview_and_explicit_network(self):
+        import tomllib
+        name = self.cli("fleet", "create", "engine")["codex_profile"]
+        target = Path(self.env["HOME"]) / ".codex" / f"{name}.config.toml"
+        before = target.read_text()
+        cmd = ("fleet", "profile", "engine", "--network")
+        text = subprocess.check_output([sys.executable, "-P", "-m", "codex_fleet", *cmd],
+                                       cwd=self.root, env=self.env, text=True)
+        self.assertEqual(target.read_text(), before)
+        self.assertEqual(tomllib.loads(text)["permissions"][name]["network"],
+                         {"enabled": True, "mode": "full"})
+        self.cli(*cmd, "--write")
+        self.assertEqual(target.read_text(), text)
+
+    def test_restart_uses_latest_lane_context_and_never_resumes_read_only_for_write(self):
+        profile = self.cli("fleet", "create", "engine")["codex_profile"]
+        sessions = Path(self.env["HOME"]) / ".codex/sessions/day"
+        sessions.mkdir(parents=True)
+        log = sessions / "rollout-1.jsonl"
+        meta = dict(type="session_meta", payload=dict(cwd=str(self.lane), id="old-id"))
+        writable = dict(type="turn_context", payload=dict(sandbox_policy=dict(type="workspace-write")))
+        readonly = dict(type="turn_context", payload=dict(sandbox_policy=dict(type="read-only")))
+        report = dict(type="event_msg", payload=dict(type="task_complete", last_agent_message="secret-report"))
+        log.write_text("".join(json.dumps(r)+"\n" for r in [meta, writable, readonly, report]))
+        other = sessions / "rollout-2.jsonl"
+        other.write_text(json.dumps(dict(type="session_meta", payload=dict(cwd=str(self.root), id="other"))))
+        cmd = ("fleet", "restart", "engine", "--session", "s", "--preview")
+        self.assertEqual(self.cli(*cmd)["preview"][-4:], ["resume", "old-id", "-s", "read-only"])
+        argv = self.cli(*cmd, "--write")["preview"]
+        self.assertEqual(argv[argv.index("--cwd")+1], str(self.lane))
+        self.assertEqual(argv[-4:-1], ["codex", "-p", profile])
+        self.assertNotIn("resume", argv)
+        self.assertIn(str(log), argv[-1])
+        self.assertIn("line 4", argv[-1])
+        self.assertNotIn("secret-report", argv[-1])
+        with log.open("a") as stream:
+            stream.write(json.dumps(writable))
+        self.assertEqual(self.cli(*cmd, "--write")["preview"][-4:], ["resume", "old-id", "-p", profile])
+        self.cli(*cmd, "--rollout", str(other), code=2)
+
+    def test_restart_ignores_only_a_partial_last_rollout_record(self):
+        self.cli("fleet", "create", "engine")
+        log = self.root / "rollout.jsonl"
+        meta = dict(type="session_meta", payload=dict(cwd=str(self.lane), id="session"))
+        context = dict(type="turn_context", payload=dict(sandbox_policy=dict(type="read-only")))
+        complete = (json.dumps(meta) + "\n" + json.dumps(context) + "\n").encode()
+        cmd = ("fleet", "restart", "engine", "--session", "s", "--rollout", str(log), "--preview")
+        for tail in [b'{"type":', b'{"message":"\xf0\x9f']:
+            log.write_bytes(complete + tail)
+            self.assertEqual(self.cli(*cmd)["preview"][-4:], ["resume", "session", "-s", "read-only"])
+            self.assertNotIn("resume", self.cli(*cmd, "--write")["preview"])
+        log.write_bytes(complete + b'{"type":\n')
+        self.assertEqual(self.cli(*cmd, code=2)["action"], "hold")
 
     def test_launch_rejects_invalid_overrides_before_rex(self):
         self.cli("fleet", "create", "engine")
@@ -358,3 +417,42 @@ else:
         self.assertEqual(self.cli(*delivery[:-2])["action"], "hold")
         self.cli("watch", "ack", "ci:1")
         self.assertEqual(self.cli("watch", "pending")["pending"], [])
+
+    def test_delivery_routes_a_verified_push_and_holds_stale_ready(self):
+        remote = self.root.parent / "remote.git"
+        self.git("init", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "origin", "HEAD:refs/heads/fleet/engine")
+        policy = dict(routes={"engine": ["peer"]}, slots=1, budget=8, reserve=2, required=["test"])
+        status = dict(head=self.head, author="dev", spent=2, cost=4, active=[], review=None,
+                      checks={"test": dict(result="success", head=self.head)})
+        record = dict(status="review", branch="fleet/engine", head=self.head, repo="org/repo")
+        (self.root / "policy").write_text(json.dumps(policy))
+        (self.root / "handoff").write_text("HANDOFF " + json.dumps(record))
+        cmd = ("delivery", "engine", "policy", "status", "--handoff", "handoff")
+        self.assertIn("prefix", self.cli(*cmd, "--branch-prefix", "team/", code=2)["error"])
+        cmd += ("--branch-prefix", "fleet/")
+        for review, action in [(None, "request-review"),
+                               (dict(reviewer="peer", verdict="READY", head="0"*40), "hold"),
+                               (dict(reviewer="peer", verdict="READY", head=self.head), "operator-decision")]:
+            status["review"] = review
+            (self.root / "status").write_text(json.dumps(status))
+            self.assertEqual(self.cli(*cmd)["action"], action)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-m", "advance")
+        self.git("push", "origin", "HEAD:refs/heads/fleet/engine")
+        self.assertIn("tip", self.cli(*cmd, code=2)["error"])
+
+    def test_handoff_rejects_main_and_checks_optional_prefix(self):
+        remote = self.root.parent / "origin.git"
+        self.git("clone", "--bare", str(self.root), str(remote))
+        self.git("-C", str(remote), "update-ref", "refs/heads/main", self.head)
+        self.git("-C", str(remote), "update-ref", "refs/heads/topic/work", self.head)
+        self.git("remote", "add", "origin", str(remote))
+        result = self.cli("check-handoff", data=dict(branch="main", head=self.head), code=2)
+        self.assertIn("main", result["error"])
+        topic = dict(branch="topic/work", head=self.head)
+        self.assertIn("prefix", self.cli("check-handoff", "--branch-prefix", "team/",
+                                         data=topic, code=2)["error"])
+        self.assertEqual(self.cli("check-handoff", "--branch-prefix", "topic/",
+                                  data=topic)["action"], "branch-verified")

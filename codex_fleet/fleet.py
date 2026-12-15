@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import tomllib
 
+from .rollout import previous
 from .inputs import lane, model_name, sha, token
 
 
@@ -44,6 +45,21 @@ def codex_home() -> Path:
     return Path.home() / ".codex"
 
 
+def profile_text(name: str, roots: list[Path], network: bool = False) -> str:
+    """Generate one layered Codex profile from canonical write roots."""
+    key = json.dumps(name)
+    lines = [f"default_permissions = {key}", "", f"[permissions.{key}]",
+             'extends = ":read-only"', "", f"[permissions.{key}.filesystem]"]
+    for root in dict.fromkeys(roots):
+        if not root.is_absolute() or root == root.parent:
+            raise ValueError("expected an absolute write directory below root")
+        lines.append(f'{json.dumps(str(root), ensure_ascii=False)} = "write"')
+    lines += ["", f"[permissions.{key}.network]", f"enabled = {str(network).lower()}"]
+    if network:
+        lines.append('mode = "full"')
+    return "\n".join(lines) + "\n"
+
+
 class Lane:
     def __init__(self, root: Path, name: str):
         self.name = lane(name)
@@ -68,7 +84,7 @@ class Lane:
             return False
         return config.get("default_permissions") == FULL_ACCESS
 
-    def create(self, preview: bool, full_access: bool = False) -> dict:
+    def create(self, preview: bool, full_access: bool = False, network: bool = False) -> dict:
         head = sha(git(self.root, "rev-parse", "--verify", "HEAD"))
         if self.path.exists() or self.path.is_symlink():
             raise ValueError("worktree destination already exists")
@@ -80,39 +96,22 @@ class Lane:
                     "git twig new failed. Check git twig --version and inspect "
                     "git worktree list before retrying."
                 ) from exc
-            self.write_profile(full_access)
+            self.write_text(self.profile_content(full_access, network))
         return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview,
                 "codex_profile": self.profile, "full_access": full_access}
 
-    def write_profile(self, full_access: bool = False) -> None:
-        """Let only this lane's Codex write its own Git metadata.
-
-        A Twig worktree keeps its Git directory under the main checkout, outside the
-        lane. Codex keeps that directory read-only unless a permission profile names
-        its exact path, so `git add` and `projections compare` fail inside the sandbox.
-        Launch selects this file with `codex -p`; other Codex sessions never load it.
-
-        A full-access lane gets no sandbox at all instead, for work Seatbelt cannot
-        host, such as starting Chrome to render.
-        """
+    def profile_content(self, full_access: bool = False, network: bool = False) -> str:
         header = (f"# Written by codex-fleet for {json.dumps(str(self.path))}.\n"
                   "# Delete it once the lane is gone.\n")
         if full_access:
-            self.write_text(header + f"default_permissions = {json.dumps(FULL_ACCESS)}\n")
-            return
+            return header + f"default_permissions = {json.dumps(FULL_ACCESS)}\n"
+        self.head()
         common = git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir")
         gitdir = git(self.path, "rev-parse", "--absolute-git-dir")
-        name = json.dumps(self.profile)
-        text = (
-            header +
-            f"default_permissions = {name}\n\n"
-            f"[permissions.{name}]\n"
-            'extends = ":workspace"\n\n'
-            f"[permissions.{name}.filesystem]\n"
-            f"{json.dumps(common)} = \"write\"\n"
-            f"{json.dumps(gitdir)} = \"write\"\n"
-        )
-        self.write_text(text)
+        # Fleet uses sibling worktrees. Their parent can contain unrelated repositories.
+        roots = [self.path, Path(common), Path(gitdir), Path("/tmp").resolve(),
+                 Path(tempfile.gettempdir()).resolve()]
+        return header + profile_text(self.profile, roots, network)
 
     def write_text(self, text: str) -> None:
         target = self.profile_path
@@ -161,7 +160,11 @@ class Rex:
 
     def invoke(self, action: str, session: str, *, worktree: Lane | None = None,
                block: str = "", message: str = "", preview: bool = False,
-               model: str | None = None, effort: str | None = None) -> dict:
+               model: str | None = None, effort: str | None = None,
+               read_only: bool = False, write: bool = False, rollout: Path | None = None) -> dict:
+        restart = action == "restart"
+        if restart:
+            action = "launch"
         command, _ = self.REQUIRED[action]
         argv = [self.executable, *command, "--session", token(session)]
         if action == "launch":
@@ -169,8 +172,25 @@ class Rex:
                 raise ValueError("launch requires a lane")
             worktree.head()
             argv += ["--cwd", str(worktree.path), "--shell", "none", "--json",
-                     worktree.name, "--", "codex"]
-            if worktree.profile_path.is_file():
+                     worktree.name, "--"]
+            if os.environ.get("CODEX_HOME"):
+                argv += ["/usr/bin/env", f"CODEX_HOME={codex_home()}"]
+            argv.append("codex")
+            prompt = None
+            if restart:
+                prior = previous(codex_home(), worktree.path, rollout)
+                if prior.read_only and write:
+                    prompt = prior.continuation()
+                else:
+                    read_only = prior.read_only
+                    argv += ["resume", prior.id]
+            if read_only:
+                argv += ["-s", "read-only"]
+            else:
+                if not worktree.profile_path.is_file():
+                    raise ValueError("missing profile; run fleet profile NAME --write")
+                if restart and worktree.full_access:
+                    raise ValueError("restart requires a sandboxed lane profile")
                 argv += ["-p", worktree.profile]
                 if worktree.full_access:
                     # Codex 0.177 ignored a profile's default_permissions when resuming
@@ -182,6 +202,8 @@ class Rex:
                 if effort not in ("low", "medium", "high"):
                     raise ValueError("expected low, medium or high reasoning effort")
                 argv += ["-c", f"model_reasoning_effort={effort}"]
+            if prompt:
+                argv.append(prompt)
         elif action == "list":
             argv += ["--json"]
         elif action == "capture":

@@ -176,3 +176,23 @@ class WatchTests(unittest.TestCase):
             parse('{"id":"a","id":"b"}')
         with self.assertRaises(ValueError):
             Event.read(vars(event("a\ncommand")))
+
+    def test_application_transaction_keeps_receipts_and_pending_atomic(self):
+        with self.box.transaction() as db:
+            db.execute("CREATE TABLE receipts (id TEXT PRIMARY KEY)")
+            self.box.ingest([event("first"), event("second")], 1)
+            db.execute("INSERT INTO receipts VALUES ('first')")
+            with self.assertRaises(ValueError):
+                self.box.ack(["first", "unknown"])
+            self.assertEqual(self.box.pending(), [event("first"), event("second")])
+            self.box.ack(["first"])
+        with closing(Inbox(self.path)) as reader:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                with self.box.transaction() as db:
+                    db.execute("INSERT INTO receipts VALUES ('second')")
+                    self.box.ack(["second"])
+                    self.box.ingest([event("third")], 2)
+                    self.assertEqual(reader.pending(), [event("second")])
+                    raise RuntimeError("interrupted")
+            self.assertEqual(reader.pending(), [event("second")])
+            self.assertEqual(reader.db.execute("SELECT id FROM receipts").fetchall(), [("first",)])

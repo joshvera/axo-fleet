@@ -1,4 +1,4 @@
-"""Verify a portable Git bundle without changing the current repository."""
+"""Verify portable bundle or pushed branch evidence."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 
 from .fleet import git
 from .inputs import fields
@@ -103,3 +104,43 @@ def verify(record: object) -> dict:
         raise ValueError("Git bundle verification failed") from exc
 
     return {"action": "bundle-verified", "parent": parent, "head": head}
+
+
+def verify_handoff(record: object, *, branch_prefix: str | None = None) -> dict:
+    """Check operator-selected origin, or fall back to isolated bundle verification."""
+    if not isinstance(record, dict):
+        raise ValueError("expected a handoff object")
+    value = record.copy()
+    if value.pop("status", "review") != "review":
+        raise ValueError("expected a review handoff")
+    if "repo" in value:
+        # Informational only. A handoff must never select a remote URL.
+        if not isinstance(value.pop("repo"), str):
+            raise ValueError("invalid repository label")
+    if "branch" not in value:
+        return verify(value)
+    fields(value, "branch head")
+    branch = value["branch"]
+    if not isinstance(branch, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._/-]*", branch):
+        raise ValueError("invalid branch")
+    if branch == "main":
+        raise ValueError("main is not a lane branch")
+    if branch_prefix is not None and (not branch_prefix or not branch.startswith(branch_prefix)):
+        raise ValueError("branch does not match the required prefix")
+    root = Path.cwd()
+    ref = f"refs/heads/{branch}"
+    git(root, "check-ref-format", ref)
+    head = _object_id(value["head"], git(root, "rev-parse", "--show-object-format"))
+    if git(root, "ls-remote", "origin", ref) != f"{head}\t{ref}":
+        raise ValueError("advertised head is not the origin branch tip")
+
+    # Neither FETCH_HEAD nor a tracking ref is private to this verification.
+    temporary = f"refs/codex-fleet/{uuid.uuid4().hex}"
+    try:
+        git(root, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+            "--refmap=", "origin", f"{ref}:{temporary}")
+        if git(root, "rev-parse", "--verify", f"{temporary}^{{commit}}") != head:
+            raise ValueError("branch moved during fetch")
+    finally:
+        git(root, "update-ref", "-d", temporary)
+    return {"action": "branch-verified", "branch": branch, "head": head}

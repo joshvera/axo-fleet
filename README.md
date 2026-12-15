@@ -33,6 +33,15 @@ For another trusted repo, put this checkout on `PYTHONPATH` and run
 `python3 -P -m codex_fleet` from that repo. Worktrees share Git objects
 and config. Sandbox untrusted code separately.
 
+## Lane autonomy
+
+Lanes commit in their worktrees, compile and test there, and push only their
+assigned branches. The orchestrator reviews the exact commit, opens PRs and
+merges. Relaying patches through the orchestrator can roughly double token
+cost because the author emits the diff and the coordinator reads and
+reproduces it. Pass a branch and full commit ID instead. Never force-push
+or push the default branch. Enforce branch restrictions on the remote.
+
 ## Fleet
 
 ```sh
@@ -49,13 +58,32 @@ before retrying.
 
 `fleet create` also writes a Codex permission profile for the lane,
 `$CODEX_HOME/fleet-<name>-<hash>.config.toml` (`~/.codex` by default), and
-`fleet launch` starts Codex with `-p` on it. A Twig worktree keeps its Git
-directory under the main checkout, and Codex keeps that directory read-only
-unless a profile names its exact path, so without it `git add` or a command
-that snapshots Git fails inside the lane's sandbox. The profile extends
-`:workspace` and adds write access to the repository's Git directory and the
-lane's own. Only that lane's Codex loads it. Fleet records it in the `create`
-output, and you delete it with the worktree.
+`fleet launch` starts Codex with `-p` on it. Plain workspace-write protects workspace Git
+metadata. Fleet extends `:read-only` with explicit writes to this worktree,
+the shared Git common directory, the lane Git directory and temp directories.
+This lets a lane commit in place. Only use trusted lanes, since Git metadata
+is shared. Delete the profile with the worktree.
+
+Network is off by default. Use `fleet create engine --network` to enable
+pushes at creation, or preview and replace an existing profile below.
+The operator supplies Git access separately.
+
+```sh
+codex-fleet fleet profile engine --network
+codex-fleet fleet profile engine --network --write
+codex-fleet fleet launch engine --read-only --session demo --preview
+codex-fleet fleet restart engine --session demo --write --preview
+```
+
+Close the old lane before restarting. Fleet opens a new Rex window in the
+same worktree. It finds the most recently modified matching rollout under
+`$CODEX_HOME/sessions` or takes `--rollout PATH`. By default it resumes
+with the stored sandbox. **Codex resume keeps a read-only sandbox even with
+a writable profile.** For a read-only session, `restart --write` starts a
+fresh Codex with the lane profile and a continuation prompt pointing to
+the JSONL and last report line. It leaves edits intact. Fleet ignores a
+truncated final record but stops on malformed completed records. Unknown or
+unrestricted sessions require an explicit launch.
 
 `fleet create --full-access` writes a profile that turns the sandbox off for
 that lane instead (`default_permissions = ":danger-full-access"`), and
@@ -71,13 +99,13 @@ Use `--model` and `--effort` together or separately to override Codex defaults
 for one launch without editing your config. Model names start with a lowercase
 letter or digit and can include dots, underscores and hyphens (128 characters
 maximum). Fleet limits effort to `low`, `medium` or `high` to control costs
-across lanes. Preview Astra at high effort with
+across lanes. Preview high effort with
 
 ```sh
-codex-fleet fleet launch engine --session demo --model gpt-6.3-astra --effort high --preview
+codex-fleet fleet launch engine --session demo --model example-model --effort high --preview
 ```
 
-Only `fleet launch`, `list`, `capture`, `send` and `doctor` call Rex.
+Only `fleet launch`, `restart`, `list`, `capture`, `send` and `doctor` call Rex.
 `fleet create`, Watch, `check-bundle` and `delivery` run without it. The Rex
 commands need a Rex CLI whose `send` has `--submit`, which 1.0.1 lacks
 (tested with 1.0.2-preview.2). `fleet launch` also starts `codex` from PATH,
@@ -102,6 +130,33 @@ REX_SERVER and ambient selectors. Help probes only check available flags.
 **A shell could execute your message.** Confirm the block is an idle agent.
 Send only trusted single-line text. Keep secrets, events and captured output
 out of arguments. Process listings and returned output may expose them.
+
+### Guarded builds on macOS
+
+A sandboxed lane may lack process and memory-pressure readings. From a
+trusted installation outside **all** lane-writable paths (including temp),
+generate a [Codex rule](https://developers.openai.com/codex/rules/) for
+the standalone guard. Give it existing build directories.
+
+```sh
+codex-fleet guard-rules --write-root ../project.fleet-engine --slots 2 --seconds 1200
+```
+
+Inspect the line before adding it to `$CODEX_HOME/rules/default.rules`.
+The command only prints it. Run the exact argument list in `pattern`
+through the final `--`, followed by the build command and its arguments.
+The rule pins isolated Python, the script, the roots and the limits.
+Only the guard runs outside the lane sandbox. Seatbelt denies network and
+restricts child writes to the specified roots (repeat `--write-root` as
+needed), `/dev/null` and `/dev/tty*`. Other platforms refuse both rule
+generation and execution.
+
+Use consistent slot counts across lanes. The guard checks pressure and disk
+before admitting work, samples process-tree RSS, swap growth and disk while
+running, and stops the process group on failure or timeout. Defaults are
+8192 MiB RSS, 256 MiB swap growth and a 4096 MiB disk floor. These are
+sampled limits for cooperative builds. Avoid daemonizing commands or
+untrusted code. The guard permits reads and cannot contain detached jobs.
 
 ## Watch
 
@@ -198,6 +253,11 @@ authenticate a sender.
   error. Absent entries never imply acknowledgement. Without a snapshot the
   only source is SQLite.
 
+Python integrations can use `with inbox.transaction() as db:` to write
+their own SQLite tables and call `inbox.ingest` or `inbox.ack` atomically.
+Keep these transactions short. Leave commits and rollbacks to the context
+manager and avoid `executescript`, which can commit an open transaction.
+
 Designed for small local queues. Keep stdout draining and the system clock
 stable. Batch timing uses wall time for restart durability. Slow I/O, suspension
 or clock changes can delay notifications. There is no distributed lock, retention
@@ -252,6 +312,33 @@ Only exact matches appear. The operator maintains this file and decides
 which tasks are authorized. Check [delivery policy](#delivery) before
 assigning work. Acknowledge only handled IDs, then check again for arrivals.
 
+### Check a pushed handoff
+
+Save the author's JSON (optionally prefixed by `HANDOFF `) as `handoff.json`.
+
+```json
+{"status":"review","branch":"fleet/engine","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+```
+
+```sh
+codex-fleet check-handoff < handoff.json
+codex-fleet delivery engine .codex-fleet/policy.json .codex-fleet/status.json --handoff handoff.json
+```
+
+Both commands reject `main`. Add `--branch-prefix fleet/` to either command
+to require that literal prefix on pushed branches. The option leaves
+bundle verification unchanged.
+
+Both commands check the full branch tip with `git ls-remote origin`, fetch
+into a temporary ref and verify the fetched commit before removing the ref.
+Objects stay available for review. Run from the intended trusted checkout
+with a readable origin. An optional `repo` label never selects a remote.
+Check the assigned branch independently. Delivery can route without a local
+worktree when given a handoff. An existing lane must be clean and match
+the advertised commit. A new push needs fresh checks and review.
+
+Both commands also accept the bundle record below when no branch is given.
+
 ### Check a local handoff
 
 For a single-commit change, ask the author for an incremental Git bundle and
@@ -304,7 +391,7 @@ codex-fleet delivery engine .codex-fleet/policy.json .codex-fleet/status.json --
 ```
 
 The optional event must still be pending for this lane and commit. Delivery
-requires a clean lane on its expected branch, matching status head, a nonempty
+requires a clean local lane or verified handoff, matching status head, a nonempty
 required set and exact `success` on that head for every required check.
 The cleanliness check includes checked-out submodules even when Git is
 configured to ignore their changes.
@@ -322,7 +409,7 @@ Read the JSON action even on success. A hold is a valid recommendation.
 
 These are point-in-time recommendations. The operator supplies and verifies
 identities, review independence, required checks and CI provenance. There is
-no slot reservation or remote head check. Refresh evidence and verify the head
+no slot reservation. Only a pushed handoff checks the remote. Refresh evidence and verify the head
 again before acting. No recommendation sends a message, acknowledges an event,
 pushes or merges.
 

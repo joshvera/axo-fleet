@@ -10,7 +10,9 @@ import sys
 import time
 from typing import NoReturn
 
+from . import guard
 from .delivery import decide
+from .evidence import verify, verify_handoff
 from .fleet import Lane, Rex
 from .inputs import fields, parse, token
 from .state import inbox_path
@@ -31,16 +33,27 @@ def parser() -> argparse.ArgumentParser:
     create = commands.add_parser("create", help="branch from local HEAD into a sibling worktree")
     create.add_argument("name")
     create.add_argument("--preview", action="store_true")
-    create.add_argument(
+    access = create.add_mutually_exclusive_group()
+    access.add_argument("--network", action="store_true")
+    access.add_argument(
         "--full-access", action="store_true",
         help="run this lane's Codex without a sandbox (for example, to start a browser)",
     )
     commands.add_parser("doctor", help="probe Rex help; send needs --submit (Rex 1.0.2-preview.2+)")
-    for action in Rex.REQUIRED:
+    profile = commands.add_parser("profile", help="print lane TOML or replace it with --write")
+    profile.add_argument("name")
+    profile.add_argument("--network", action="store_true")
+    profile.add_argument("--write", action="store_true")
+    for action in (*Rex.REQUIRED, "restart"):
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("--session", required=True)
         sub.add_argument("--preview", action="store_true", help="print argv without calling Rex")
         if action == "launch":
+            sub.add_argument("--read-only", action="store_true")
+        if action == "restart":
+            sub.add_argument("--rollout", type=Path, help="specific lane session JSONL")
+            sub.add_argument("--write", action="store_true", help="upgrade a read-only lane")
+        if action in ("launch", "restart"):
             # Option-like values can trigger a parse error before input validation.
             sub.error = launch_error
             sub.add_argument("name")
@@ -53,6 +66,9 @@ def parser() -> argparse.ArgumentParser:
             sub.add_argument("--block", required=True)
         if action == "send":
             sub.add_argument("--message", required=True, help="submit one trusted operator message")
+
+    rules = groups.add_parser("guard-rules", help="print a pinned Codex rule for the macOS guard")
+    guard.options(rules)
 
     watch = groups.add_parser("watch", help="local durable events")
     commands = watch.add_subparsers(dest="action", required=True)
@@ -71,10 +87,14 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--until", type=int, help="stop at this Unix timestamp (seconds)")
 
     groups.add_parser("check-bundle", help="verify a local bundle handoff from stdin")
+    handoff = groups.add_parser("check-handoff", help="verify pushed branch or bundle from stdin")
     delivery = groups.add_parser("delivery", help="recommend a next step for a clean local lane")
+    for sub in (handoff, delivery):
+        sub.add_argument("--branch-prefix", help="require this literal prefix on pushed handoffs")
     delivery.add_argument("name")
     delivery.add_argument("policy", type=Path)
     delivery.add_argument("status", type=Path)
+    delivery.add_argument("--handoff", type=Path, help="verify branch or bundle evidence before routing")
     delivery.add_argument("--event", help="also require this pending ID on the lane head")
     return cli
 
@@ -84,9 +104,24 @@ def emit(value: dict) -> None:
 
 
 def dispatch(args: argparse.Namespace) -> None:
+    if args.group == "guard-rules":
+        roots, limits = guard.settings(args)
+        print(guard.prefix_rule(Path(sys.executable).resolve(), Path(guard.__file__).resolve(),
+                                roots, limits))
+        return
+
     if args.group == "fleet":
         if args.action == "create":
-            emit(Lane(Path.cwd(), args.name).create(args.preview, args.full_access))
+            emit(Lane(Path.cwd(), args.name).create(args.preview, args.full_access, args.network))
+            return
+        if args.action == "profile":
+            tree = Lane(Path.cwd(), args.name)
+            content = tree.profile_content(network=args.network)
+            if args.write:
+                tree.write_text(content)
+                emit({"profile": tree.profile, "path": str(tree.profile_path)})
+            else:
+                print(content, end="")
             return
         rex = Rex(args.rex)
         if args.action == "doctor":
@@ -94,20 +129,35 @@ def dispatch(args: argparse.Namespace) -> None:
                 rex.check(action)
             emit({"supported": list(Rex.REQUIRED)})
             return
-        tree = Lane(Path.cwd(), args.name) if args.action == "launch" else None
+        tree = Lane(Path.cwd(), args.name) if args.action in ("launch", "restart") else None
         emit(rex.invoke(args.action, args.session, worktree=tree, preview=args.preview,
+                        read_only=getattr(args, "read_only", False), write=getattr(args, "write", False),
+                        rollout=getattr(args, "rollout", None),
                         model=getattr(args, "model", None), effort=getattr(args, "effort", None),
                         block=getattr(args, "block", ""), message=getattr(args, "message", "")))
         return
 
     if args.group == "check-bundle":
-        from .evidence import verify
         emit(verify(parse(sys.stdin.read())))
+        return
+
+    if args.group == "check-handoff":
+        raw = sys.stdin.read().strip().removeprefix("HANDOFF ")
+        emit(verify_handoff(parse(raw), branch_prefix=args.branch_prefix))
         return
 
     if args.group == "delivery":
         tree = Lane(Path.cwd(), args.name)
-        head = tree.head(clean=True)
+        if args.branch_prefix is not None and not args.handoff:
+            raise ValueError("--branch-prefix requires --handoff")
+        if args.handoff:
+            raw = args.handoff.read_text(encoding="utf-8").strip().removeprefix("HANDOFF ")
+            handoff = verify_handoff(parse(raw), branch_prefix=args.branch_prefix)
+            head = handoff["head"]
+            if (tree.path.exists() or tree.path.is_symlink()) and tree.head(clean=True) != head:
+                raise ValueError("handoff differs from local lane head")
+        else:
+            head = tree.head(clean=True)
         if args.event is not None:
             with closing(Inbox(inbox_path(args.state))) as inbox:
                 if not any(e.id == args.event and e.lane == args.name and e.head == head

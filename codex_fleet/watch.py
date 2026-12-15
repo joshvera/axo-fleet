@@ -67,11 +67,28 @@ class Inbox:
     def close(self) -> None:
         self.db.close()
 
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit application tables and inbox operations together, or roll both back."""
+        if not self.db.in_transaction:
+            with self.db:
+                # Serialize the ID lookup and insert across concurrent producers.
+                self.db.execute("BEGIN IMMEDIATE")
+                yield self.db
+            return
+        # A caller may catch an individual operation's failure and keep working.
+        self.db.execute("SAVEPOINT inbox_operation")
+        try:
+            yield self.db
+        except BaseException:
+            self.db.execute("ROLLBACK TO inbox_operation")
+            raise
+        finally:
+            self.db.execute("RELEASE inbox_operation")
+
     def ingest(self, events: list[Event], now: float) -> int:
         inserted = 0
-        with self.db:
-            # Serialize the ID lookup and insert across concurrent producers.
-            self.db.execute("BEGIN IMMEDIATE")
+        with self.transaction():
             for event in events:
                 stored = self.db.execute(
                     "SELECT id,kind,lane,actor,head FROM events WHERE id=?", (event.id,)
@@ -118,7 +135,7 @@ class Inbox:
         return dict(pending=len(rows), oldest_seconds=age, groups=list(groups.values()))
 
     def ack(self, ids: list[str]) -> None:
-        with self.db:
+        with self.transaction():
             for key in ids:
                 if not self.db.execute("UPDATE events SET handled=1 WHERE id=?", (token(key),)).rowcount:
                     raise ValueError("unknown event ID")
