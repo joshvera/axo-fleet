@@ -11,6 +11,196 @@ terminal access, pushes and merges.
 Already coordinating several lanes? The [compact delivery loop](#compact-delivery-loop)
 shows how to keep prompts short and check a handoff before review.
 
+New here? Paste the [quick start prompt](#quick-start-ask-claude) into Claude, or
+read [Getting started](#getting-started). The sections after
+it are reference.
+
+## Getting started
+
+Fleet has three parts. A **lane** is one Codex session working in its own
+worktree on its own branch. The **orchestrator** (a Claude Project thread, or
+you) assigns work, reviews the pushed commit, opens the PR and merges.
+**Watch** is a local inbox that tells the orchestrator when a lane finished a
+turn, so nobody polls terminals.
+
+### Quick start: ask Claude
+
+The fastest way in is to let Claude do the setup. Open a thread in your
+Claude Project (or a Claude Code session) that can reach the machine that
+will run the lanes, and paste this prompt, filling in the brackets:
+
+```text
+Set up codex-fleet (https://github.com/joshvera/codex-fleet) for [PROJECT REPO]
+on this machine and orchestrate it for me.
+
+1. Clone codex-fleet next to my project. Check Python 3.11+, Git 2.40+, Twig,
+   the Codex CLI and Rex 1.0.2-preview.2+; tell me what is missing and how to
+   install it. Run its offline demo and tests.
+2. Read its README, "Getting started" and "Layer project rules on top of Fleet".
+   Create the private overlay .codex-fleet/ in my project, excluded through
+   .git/info/exclude, with a policy.json, a queue.json, a NOTES.md log and a
+   CLAUDE.md describing how you will orchestrate. Ask me for anything you
+   cannot infer from my repo's AGENTS.md or CLAUDE.md.
+3. Find Rex with `fleet doctor`. Show me every fleet command with --preview
+   before running it for real.
+4. Start one lane named [LANE] for this task: [TASK]. Write its brief to
+   .codex-fleet/briefs/[LANE].md, launch it, and send it the brief. Ask it to
+   push only fleet/[LANE] and finish each turn with a HANDOFF line.
+5. When it hands off, verify the branch with check-handoff, review the exact
+   commit, and open a PR. Do not merge without my go-ahead.
+```
+
+Claude follows the steps below. Read them to check its work or to do it by
+hand.
+
+### 1. Install
+
+On the machine that will run the lanes (a Mac in the examples):
+
+1. Install Python 3.11+, Git 2.40+, [Twig](https://twig.leostera.dev/),
+   the Codex CLI and Rex 1.0.2-preview.2 or later.
+2. Clone this repository next to your project, for example
+   `~/github/codex-fleet`. It has no dependencies to install.
+3. Make a shell function so every command below reads the same:
+
+   ```sh
+   codex-fleet() { PYTHONPATH="$HOME/github/codex-fleet" python3 -P -m codex_fleet "$@"; }
+   ```
+
+4. Run the offline checks in [Try it offline](#try-it-offline). The demo
+   needs neither Rex nor Codex.
+
+Run every later command from the root of the project the lanes work on,
+not from this checkout. Fleet keys its worktrees and inbox on that directory.
+
+### 2. Run a lane in Rex
+
+Rex hosts each lane's Codex in a terminal block you can watch, type into and
+resume. The macOS app does not put `rex` on PATH, so name it once:
+
+```sh
+REX="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+codex-fleet fleet --rex "$REX" doctor
+```
+
+`doctor` prints the supported commands, or fails if this Rex lacks `send
+--submit`. Then create a lane,
+start it and give it work. Each step has `--preview`, which prints the exact
+command without running it. Use it the first time.
+
+```sh
+codex-fleet fleet create parser --network              # sibling worktree on fleet/parser, Codex profile that can push
+codex-fleet fleet --rex "$REX" launch parser --session myproject --effort medium
+codex-fleet fleet --rex "$REX" list --session myproject  # find the lane's block ID
+codex-fleet fleet --rex "$REX" send --session myproject --block BLOCK \
+  --message 'Read briefs/parser.md in the main checkout and start. Push only fleet/parser.'
+codex-fleet fleet --rex "$REX" capture --session myproject --block BLOCK
+```
+
+Keep the brief in a file and send a one-line pointer to it, because `send`
+types into a terminal (see the warning under [Fleet](#fleet)). Leave out
+`--network` if the lane should not push; you then collect its work as a
+[bundle](#check-a-local-handoff). When a lane's window closes, `fleet --rex "$REX"
+restart parser --session myproject` reopens it in the same worktree and resumes the
+same Codex session.
+
+A lane is done with a turn when it prints a handoff line:
+
+```
+HANDOFF {"status":"review","branch":"fleet/parser","head":"<full commit ID>"}
+```
+
+Ask for that line in every brief.
+
+### 3. Orchestrate from Claude Projects
+
+A Claude Project gives you one conversation for the goal and one thread per
+lane, plus memory that outlives both. A practical setup:
+
+1. **Add the project's repository to the Claude Project** and connect the Mac
+   that runs the lanes, so a thread can run `codex-fleet` there (folder access
+   for reading briefs and notes, Remote Control for running commands).
+2. **Allow the fleet commands once.** In Claude Code's auto mode a thread can
+   be blocked from starting terminal processes without a prompt. Add allow
+   entries in `~/.claude/settings.json` for the exact commands the
+   orchestrator runs, such as `codex-fleet fleet launch`, `send`, `capture`
+   and `restart`.
+3. **Start Watch** in a terminal on the Mac, as in [Watch](#watch) and
+   [Compact delivery loop](#compact-delivery-loop):
+
+   ```sh
+   codex-fleet watch init --self orchestrator
+   codex-fleet watch run --compact
+   ```
+
+   Have each lane's turn-complete hook ingest an `agent` event with the lane
+   name and its head commit. A wake line such as
+   `{"prompt":"$fleet-delivery delta","ids":[...]}` is the cue for the
+   orchestrator to act. Point the orchestrator at
+   [skills/fleet-delivery/SKILL.md](skills/fleet-delivery/SKILL.md).
+4. **One thread per lane.** The project chat decides what to work on and opens
+   a thread with the brief. That thread launches the lane, and on each wake it:
+   - checks the pushed branch with `codex-fleet check-handoff < handoff.json`;
+   - routes review with `codex-fleet delivery NAME policy.json status.json --handoff handoff.json`
+     (a second, read-only lane or another thread is the independent reviewer);
+   - reviews the exact commit, opens the PR, and merges when the required
+     checks pass on that commit;
+   - acknowledges the handled IDs with `codex-fleet watch ack ID ...`.
+5. **Keep decisions in the project.** When you decide something for every lane
+   (a merge rule, a cost limit), say it in the project chat and have it saved
+   to project memory or the project instructions. Threads read those; lanes
+   read the briefs and files in the next section.
+
+Without Claude Projects, a single Codex thread with terminal access can play
+the orchestrator role with the same commands.
+
+## Layer project rules on top of Fleet
+
+Keep this repository generic. Rules for a particular project go in layers
+around it, each with one job. From most general to most specific:
+
+| Layer | Where | Holds | Read by |
+| --- | --- | --- | --- |
+| Fleet | this checkout, pinned to a commit | worktrees, sandbox profiles, Watch, handoff and delivery checks | the orchestrator |
+| Repository rules | `AGENTS.md` and `CLAUDE.md`, committed in the project | how anyone contributes: builds, tests, review, issue format | lanes and threads |
+| Private overlay | `.codex-fleet/` in the project root, excluded from Git | how this fleet runs: briefs, queue, policy, log, local notes | the orchestrator and lanes |
+| Project decisions | Claude Project instructions and memory | standing choices by the operator: goals, approvals, limits | threads |
+
+The private overlay is where per-project orchestration lives. A layout that
+works:
+
+```text
+project/
+  AGENTS.md              committed contributor rules
+  AGENTS.local.md        uncommitted notes lanes also read (AGENTS.md can say so)
+  .codex-fleet/          listed in .git/info/exclude
+    CLAUDE.md            orchestrator mode: how a thread wakes, triages and reports
+    SKILL.md             delivery policy layered on skills/fleet-delivery
+    policy.json          reviewer routes, slots, budget, required checks (see Delivery)
+    queue.json           lanes, their reviewers and ordered tasks (see watch brief --queue)
+    briefs/NAME.md       one brief per lane: scope, base commit, evidence to produce
+    NOTES.md             dated one-line log of launches, handoffs, merges
+```
+
+Some rules for keeping the layers straight:
+
+- **Write a rule once, in the narrowest layer that covers everyone who needs
+  it.** A build command every contributor uses belongs in `AGENTS.md`. A
+  reviewer route only this fleet uses belongs in `queue.json`. Who may merge
+  belongs in the project instructions.
+- **A more specific layer may narrow a general one, never loosen it.** A
+  brief can forbid network; it cannot grant a push the profile or the
+  remote's branch protection forbids. Enforce branch limits on the remote.
+- **Pin Fleet.** Record the Fleet commit the overlay was written against, and
+  re-test the overlay before moving the pin.
+- **Keep private things private.** Briefs, logs and bundle paths often name
+  unpublished work. Keep them in the excluded overlay, and keep the
+  committed rules free of them.
+- **Decide in the project, record in the overlay.** When the operator changes
+  a rule in the Claude Project, the orchestrator updates the overlay file it
+  affects and logs the change in `NOTES.md`, so lanes see it on their next
+  turn.
+
 ## Try it offline
 
 Use Python 3.11+ with SQLite, POSIX file locking and Git 2.40+. Install
