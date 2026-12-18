@@ -14,6 +14,15 @@ CI_BATCH = 30
 INTERVAL = 1800
 
 
+MAIN_TURN = "agent-turn-complete"
+SIDE_CHAT = "side-chat"
+
+
+def classify_turn(thread: str, main_thread: str) -> str:
+    """Only the configured main thread can complete a lane turn."""
+    return MAIN_TURN if token(thread) == token(main_thread) else SIDE_CHAT
+
+
 @dataclass(frozen=True)
 class Event:
     id: str

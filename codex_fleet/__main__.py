@@ -10,13 +10,13 @@ import sys
 import time
 from typing import NoReturn
 
-from . import guard
+from . import btw, guard
 from .delivery import decide
 from .evidence import verify, verify_handoff
 from .fleet import Lane, Rex
-from .inputs import fields, parse, token
+from .inputs import fields, parse
 from .state import inbox_path
-from .watch import Event, Inbox
+from .watch import SIDE_CHAT, Event, Inbox, classify_turn
 
 
 def launch_error(message: str) -> NoReturn:
@@ -44,6 +44,11 @@ def parser() -> argparse.ArgumentParser:
     profile.add_argument("name")
     profile.add_argument("--network", action="store_true")
     profile.add_argument("--write", action="store_true")
+    side = commands.add_parser("btw", help="ask a named lane in a side chat", allow_abbrev=False)
+    side.add_argument("name")
+    side.add_argument("text")
+    side.add_argument("--session", help="Rex session (defaults to the current session)")
+    side.add_argument("--timeout", type=int, default=60, help="total seconds, including close")
     for action in (*Rex.REQUIRED, "restart"):
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("--session", required=True)
@@ -123,6 +128,10 @@ def dispatch(args: argparse.Namespace) -> None:
             else:
                 print(content, end="")
             return
+        if args.action == "btw":
+            emit(btw.ask(args.rex, args.name, args.text, args.session, args.timeout,
+                         inbox_path(args.state)))
+            return
         rex = Rex(args.rex)
         if args.action == "doctor":
             for action in Rex.REQUIRED:
@@ -179,10 +188,11 @@ def dispatch(args: argparse.Namespace) -> None:
             data = parse(sys.stdin.read())
             if args.expect_thread is not None:
                 envelope = fields(data, "thread event")
-                if token(envelope["thread"]) != token(args.expect_thread):
-                    emit({"added": 0, "ignored": "foreign-thread"})
-                    return
                 data = envelope["event"]
+                if classify_turn(envelope["thread"], args.expect_thread) == SIDE_CHAT:
+                    agent = isinstance(data, dict) and data.get("kind") == "agent"
+                    emit({"added": 0, "ignored": SIDE_CHAT if agent else "foreign-thread"})
+                    return
             emit({"added": inbox.ingest([Event.read(data)], time.time())})
         elif args.action == "brief":
             queue = parse(args.queue.read_text(encoding="utf-8")) if args.queue else []

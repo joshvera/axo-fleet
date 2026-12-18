@@ -295,9 +295,9 @@ across lanes. Preview high effort with
 codex-fleet fleet launch engine --session demo --model example-model --effort high --preview
 ```
 
-Only `fleet launch`, `restart`, `list`, `capture`, `send` and `doctor` call Rex.
-`fleet create`, Watch, `check-bundle` and `delivery` run without it. The Rex
-commands need a Rex CLI whose `send` has `--submit`, which 1.0.1 lacks
+Only `fleet launch`, `restart`, `list`, `capture`, `send`, `btw` and `doctor` call Rex.
+`fleet create`, Watch, `check-bundle` and `delivery` run without it. For `fleet send`,
+use a Rex CLI whose `send` has `--submit`, which 1.0.1 lacks
 (tested with 1.0.2-preview.2). `fleet launch` also starts `codex` from PATH,
 so it needs the Codex CLI. The macOS app does not put `rex` on PATH. Pass
 its path with `--rex`, for example
@@ -320,6 +320,30 @@ REX_SERVER and ambient selectors. Help probes only check available flags.
 **A shell could execute your message.** Confirm the block is an idle agent.
 Send only trusted single-line text. Keep secrets, events and captured output
 out of arguments. Process listings and returned output may expose them.
+
+### Quick questions and progress checks
+
+Use `fleet btw NAME TEXT` for progress checks and quick questions. Reserve
+`fleet send` for instructions. Never use `send` to ask a busy lane a question.
+
+```sh
+codex-fleet fleet btw parser 'Which checks are still running?' --session myproject
+```
+
+Use a trusted, single-line question. The command finds the unique Rex window
+named after the lane and uses its focused block. Omit `--session` to use
+the current Rex session. Keep the tab on Codex and leave the keyboard alone
+until the command finishes. It uses Rex `send` and `send-key` separately.
+
+Codex `/btw` opens a side chat while the main turn continues. Fleet refuses
+idle lanes, existing side chats and unfamiliar prompts. It requires a live
+Working indicator before sending. After capturing the reply, Fleet rechecks
+the side footer before Ctrl+C. It only confirms a new Archive dialog
+showing exactly two choices with Cancel visibly selected. Once the main
+prompt returns, Fleet prints JSON with `lane` and `reply`.
+The timeout covers the whole exchange (default 60 seconds, `--timeout` 1–300).
+If the terminal changes or times out, inspect it before retrying. A side
+chat may still be open. Use the same state directory for concurrent callers.
 
 ### Guarded builds on macOS
 
@@ -405,7 +429,14 @@ codex-fleet watch ingest --expect-thread worker-7 <<'JSON'
 JSON
 ```
 
-Other thread IDs return `{"added":0,"ignored":"foreign-thread"}` before event ID lookup.
+A side chat also fires the turn-complete hook. Set `--expect-thread` to the
+lane's **main** thread ID. An `agent` event from another thread returns
+`{"added":0,"ignored":"side-chat"}` before event ID lookup. It cannot wake
+delivery, replace a main event or consume its ID. Other mismatched event
+kinds still return `{"added":0,"ignored":"foreign-thread"}`. If your hook
+also stores a last result, call `codex_fleet.watch.classify_turn(thread,
+main_thread)` before writing it and skip `side-chat`. Update the pin when
+launching a fresh main session.
 Missing or invalid thread IDs fail. This filter applies only to that invocation.
 Snapshots still take plain events. Use trusted producers, since IDs do not
 authenticate a sender.

@@ -15,7 +15,8 @@ from .inputs import lane, model_name, sha, token
 FULL_ACCESS = ":danger-full-access"
 
 
-def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False) -> str:
+def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False,
+            timeout: float = 30) -> str:
     # Keep executable search, drop credentials and inherited target/repo selectors.
     env = {
         "PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C",
@@ -26,7 +27,7 @@ def execute(argv: list[str], cwd: Path | None = None, *, rex: bool = False) -> s
         env["HOME"] = home  # Rex locates the user's local socket under HOME.
     result = subprocess.run(
         argv, cwd=cwd, env=env,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
     )
     if result.returncode:
         raise ValueError(f"command failed (exit {result.returncode})")
