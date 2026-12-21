@@ -96,12 +96,8 @@ Invokes the `axo` binary with a scrubbed environment (`PATH`, `LC_ALL=C`, `HOME`
 
 ### Orchestrator wake paths
 
-1. **Claude Projects (Dispatcher / Ops):** A Dispatcher thread arms a backgrounded one-shot wake (`axo-fleet watch run --once` or a private router like `claude_wake.py` built on `axo_fleet.watch.Inbox`), guarded by `examples/claude-stop-guard.sh`.
-2. **Axo Projects coordinator:** Worker turns wake the coordinator natively via Axo Supervision (`[Supervision: completed|blocked|failed]`), while external CI/Rex/blocker events wake it via `axo-fleet watch run --compact --notify-axo <coordinator-sid>` (`axo session prompt --sid <sid> --delivery followUp --message-file -`).
-
-### Event bridge (`axo-fleet watch bridge`)
-
-Streams `axo session watch --json` NDJSON, filters turn-completion events belonging to registered lane session IDs, reads the lane's current Git `HEAD`, and ingests deterministic `agent` / `blocker` / `signal` events into `Inbox` so both Claude Projects and Axo Projects can consume Axo lane turns through the same durable SQLite inbox.
+1. **Axo Project coordinator (sole lane dispatcher):** Supervises all worker lanes natively via Axo `agents_supervise` (`[Supervision: completed|blocked|failed]`). External CI/Rex/blocker events wake it via `axo-fleet watch run --compact --notify-axo <coordinator-sid>` (`axo session prompt --sid <sid> --delivery followUp --message-file -`).
+2. **Claude Projects (Ops & escalation):** No second lane dispatcher. Woken only by explicit coordinator escalations or Ops enqueue events pushed into `watch` (`axo-fleet watch run --once` + `examples/claude-stop-guard.sh`).
 
 ### Rex backend (`axo_fleet/fleet.py`)
 

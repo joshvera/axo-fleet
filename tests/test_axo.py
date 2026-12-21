@@ -128,37 +128,6 @@ class AxoBackendTests(unittest.TestCase):
         self.assertEqual(att["preview"][-5:],
                          [str(self.fake_axo), "--socket", "/tmp/axo.sock", "attach", "sid-123"])
 
-    def test_watch_bridge_ingests_working_to_ready_and_needs_attention(self):
-        from contextlib import closing
-        from axo_fleet.axo import bridge_stream
-        from axo_fleet.state import Registry
-        from axo_fleet.watch import Inbox
-
-        self.cli("fleet", "create", "engine", "--agent", "pi")
-        state_dir = self.base / "state"
-        emitted = []
-        with closing(Inbox(state_dir, "orchestrator")) as inbox, closing(Registry(state_dir)) as reg:
-            reg.set("engine", "sid-123", "axo", "pi")
-            stream = [
-                json.dumps({"subscriptionId": "sub-1"}),
-                json.dumps({"jsonrpc": "2.0", "method": "axo.session.events", "params": {"events": [
-                    {"type": "session.snapshot", "session": {"id": "sid-123", "status": "working", "lastMessageAt": 100}},
-                    {"type": "session.snapshot", "session": {"id": "sid-other", "status": "working", "lastMessageAt": 100}},
-                ]}}),
-                json.dumps({"jsonrpc": "2.0", "method": "axo.session.events", "params": {"events": [
-                    {"type": "session.updated", "session": {"id": "sid-other", "status": "ready", "lastMessageAt": 101}},
-                    {"type": "session.updated", "session": {"id": "sid-123", "status": "ready", "lastMessageAt": 102}},
-                    {"type": "session.updated", "session": {"id": "sid-123", "status": "needsAttention", "lastMessageAt": 103}},
-                ]}}),
-            ]
-            count = bridge_stream(stream, inbox, reg, self.root, emitted.append, wall=lambda: 1000.0)
-            self.assertEqual(count, 2)
-            pending = inbox.pending()
-            self.assertEqual([(e.id, e.kind, e.lane, e.head) for e in pending], [
-                ("axo:engine:agent:102", "agent", "engine", self.head),
-                ("axo:engine:blocker:103", "blocker", "engine", self.head),
-            ])
-
     def test_watch_run_notify_axo_delivers_compact_wake_to_coordinator(self):
         log_file = self.base / "notified.jsonl"
         notify_axo = self.base / "notify-axo"

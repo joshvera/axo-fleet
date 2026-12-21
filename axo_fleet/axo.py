@@ -1,7 +1,6 @@
 """Explicit, argv-only Axo runtime boundary for fleet lanes."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,6 @@ import time
 from .fleet import Lane, execute
 from .inputs import lane, parse, token
 from .state import Registry
-from .watch import Event, Inbox
 
 
 AGENTS = ("pi", "codex", "claude-code", "opencode")
@@ -372,84 +370,6 @@ def _last_assistant_text(history: object) -> str | None:
             if joined:
                 return joined
     return None
-
-
-def _extract_session_events(line: str) -> list[dict]:
-    text = line.strip()
-    if not text:
-        return []
-    try:
-        payload = parse(text)
-    except ValueError:
-        return []
-    if not isinstance(payload, dict):
-        return []
-    params = payload.get("params")
-    if isinstance(params, dict) and isinstance(params.get("events"), list):
-        return [item for item in params["events"] if isinstance(item, dict)]
-    if isinstance(payload.get("session"), dict) or "status" in payload:
-        return [payload]
-    return []
-
-
-def bridge_stream(
-    lines: Iterable[str],
-    inbox: Inbox,
-    registry: Registry,
-    root: Path,
-    emit: Callable[[dict], None],
-    *,
-    once: bool = False,
-    wall: Callable[[], float] = time.time,
-) -> int:
-    """Ingest Axo session watch NDJSON transitions for registered lanes into Inbox."""
-    last_status: dict[str, str] = {}
-    seq = 0
-    ingested = 0
-    for line in lines:
-        for item in _extract_session_events(line):
-            kind_name = item.get("type", "")
-            session = item.get("session") if isinstance(item.get("session"), dict) else item
-            sid = session.get("id")
-            status = session.get("status")
-            if not isinstance(sid, str) or not isinstance(status, str):
-                continue
-            record = registry.by_session(sid)
-            if record is None:
-                continue
-            prev = last_status.get(sid)
-            last_status[sid] = status
-            if kind_name == "session.snapshot" or prev is None:
-                continue
-            if prev == status:
-                continue
-
-            lane_name = record["lane"]
-            if prev == "working" and status in ("ready", "idle"):
-                event_kind = "agent"
-            elif status in ("needsAttention", "unavailable"):
-                event_kind = "blocker"
-            else:
-                continue
-
-            seq += 1
-            stamp = session.get("lastMessageAt")
-            suffix = str(stamp) if isinstance(stamp, int) else str(seq)
-            event_id = f"axo:{lane_name}:{event_kind}:{suffix}"
-            head: str | None
-            try:
-                head = Lane(root, lane_name).head()
-            except ValueError:
-                event_kind = "signal"
-                head = None
-            event = Event(event_id, event_kind, lane_name, f"axo:{record['agent']}", head)
-            added = inbox.ingest([event], wall())
-            ingested += added
-            emit({"bridged": event_id, "lane": lane_name, "kind": event_kind,
-                  "head": head, "status": status, "added": added})
-            if once and added:
-                return ingested
-    return ingested
 
 
 def format_wake_prompt(report: dict) -> str:

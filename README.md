@@ -21,13 +21,13 @@ Zero third-party Python dependencies (Python 3.11+ standard library only).
   Rex (`Axo` session tabs running `axo attach <sid>`). `fleet attach NAME` mirrors any
   headless lane into Rex; `--backend rex` remains available for standalone Rex lanes
   (supporting both `rex send --submit` and `rex send` + `rex send-key enter`).
-- **Orchestrators**:
-  - **Claude Projects (Dispatcher / Ops)**: Preserves zero-Codex-quota orchestration,
-    arms one backgrounded one-shot wake (`axo-fleet watch run --once` or a private router
-    built on `axo_fleet.watch.Inbox`), and uses `examples/claude-stop-guard.sh` so turns
-    drain pending events before going idle.
-  - **Axo Projects**: Coordinator receives worker completions via Axo Supervision
-    (`[Supervision: completed|blocked|failed]`) and CI/external/Rex events via
+- **Single-coordinator orchestration**:
+  - **Axo Project coordinator** is the sole lane dispatcher, supervising all worker lanes
+    natively via Axo `agents_supervise` (`[Supervision: completed|blocked|failed]`).
+  - **Claude Projects (Ops & escalation)**: Woken only on explicit coordinator escalations,
+    Ops queue items, or CI/external events ingested into `watch` (`axo-fleet watch run --once`
+    + `examples/claude-stop-guard.sh`), so there are never two dispatchers competing over lanes.
+  - External CI/Rex/blocker events can also wake an Axo coordinator directly via
     `axo-fleet watch run --compact --notify-axo <coordinator-sid>`.
 - **Verification & Policy (`check-handoff`, `check-bundle`, `delivery`, `guard`)**:
   Pure, operator-controlled checks for pushed branches, isolated bundles, required CI
@@ -95,17 +95,6 @@ State lives in `~/Library/Application Support/axo-fleet/<sha256>` on macOS,
 `$XDG_STATE_HOME/axo-fleet/<sha256>` on Linux, or an explicit `--state DIR` (an existing
 `.axo-fleet/watch.db` in the repo root is also detected automatically).
 
-### Bridging Axo turns into Watch
-
-```sh
-axo-fleet watch bridge &
-```
-
-`watch bridge` streams `axo session watch --json`, ignores initial snapshots and
-unregistered sessions, and ingests `working -> ready` transitions as `agent` events
-(with the lane's current Git `HEAD`) and `needsAttention`/`unavailable` transitions as
-`blocker` events.
-
 ### Waking an Axo Project coordinator
 
 ```sh
@@ -116,13 +105,13 @@ Delivers each `wake` (and non-empty `reconcile`) directly to the coordinator via
 `axo session prompt --delivery followUp --message-file -`, while still printing the
 JSON wake line to stdout.
 
-### Waking a Claude Projects Dispatcher
+### Waking Claude Projects (Ops & escalation)
 
-Arm one backgrounded one-shot wake (`axo-fleet watch run --compact --once`), or build a
-private router on `axo_fleet.watch.Inbox` (preserving `Inbox.transaction()` and
-`classify_turn()`). Add [`examples/claude-stop-guard.sh`](examples/claude-stop-guard.sh)
-as a Claude Code `Stop` hook so the Dispatcher never ends a turn with unhandled events
-or a stopped listener:
+Keep lane dispatch in one place (the Axo Project coordinator via `agents_supervise`),
+and ingest only explicit escalations, Ops queue items, or external blockers into `watch`.
+Arm one backgrounded one-shot wake (`axo-fleet watch run --compact --once`), and add
+[`examples/claude-stop-guard.sh`](examples/claude-stop-guard.sh) as a Claude Code `Stop`
+hook so the Ops thread never ends a turn with unhandled events or a stopped listener:
 
 ```json
 {"hooks": {"Stop": [{"hooks": [{"type": "command",

@@ -125,10 +125,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--notify-axo", help="deliver wakes to this Axo coordinator session ID")
     run.add_argument("--axo", default="axo", help="trusted axo executable name or path")
     run.add_argument("--socket", help="explicit Axo daemon socket path")
-    bridge = commands.add_parser("bridge", help="stream axo session watch events into the local inbox")
-    bridge.add_argument("--axo", default="axo", help="trusted axo executable name or path")
-    bridge.add_argument("--socket", help="explicit Axo daemon socket path")
-    bridge.add_argument("--once", action="store_true", help="exit after ingesting one lane transition")
 
     groups.add_parser("check-bundle", help="verify a local bundle handoff from stdin")
     handoff = groups.add_parser("check-handoff", help="verify pushed branch or bundle from stdin")
@@ -289,29 +285,6 @@ def dispatch(args: argparse.Namespace) -> None:
         elif args.action == "ack":
             inbox.ack(args.ids)
             emit({"handled": args.ids})
-        elif args.action == "bridge":
-            axo = axo_runtime.Axo(args.axo, args.socket)
-            argv = axo._base("session", "watch", "--json")
-            env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"}
-            if home := os.environ.get("HOME"):
-                env["HOME"] = home
-            if args.socket:
-                env["AXO_SOCKET"] = args.socket
-            elif inherited := os.environ.get("AXO_SOCKET"):
-                env["AXO_SOCKET"] = inherited
-            with closing(Registry(inbox_path(args.state))) as registry:
-                with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.PIPE, text=True) as proc:
-                    try:
-                        assert proc.stdout is not None
-                        axo_runtime.bridge_stream(proc.stdout, inbox, registry, Path.cwd(),
-                                                  emit, once=args.once)
-                    finally:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
         else:
             cancelled = False
 
