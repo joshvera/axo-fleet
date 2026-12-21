@@ -35,7 +35,7 @@ export function fleetServer(db: D1Database, now: () => number): McpServer {
     "fleet_job",
     {
       title: "Fleet job",
-      description: `One job's kind, status history and result summary. ${caution}`,
+      description: `One job's kind, status history and result summary. Older finished jobs may not have been sent; the outcome is then not_in_snapshot. ${caution}`,
       inputSchema: z.object({ fleet: fleetName, job: jobId }),
       annotations,
     },
