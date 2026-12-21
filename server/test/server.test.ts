@@ -3,6 +3,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import fixtures from "../fixtures/snapshots.json";
 import { createApp, type Env } from "../src/app";
+import deployed from "../src/index";
 import { MAX_BYTES } from "../src/snapshot";
 
 const env = testEnv as unknown as Env & { TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1] };
@@ -114,6 +115,15 @@ describe("sign-in", () => {
   it.each(["TEAM_DOMAIN", "READER_AUDIENCE", "READER_EMAIL"] as const)("refuses everyone when %s is empty", async (name) => {
     expect((await rpc("tools/list", {}, reader, { [name]: "" })).status).toBe(403);
     expect((await rpc("tools/list", {}, { ...reader, claims: { email: "" } }, { READER_EMAIL: "" })).status).toBe(403);
+  });
+});
+
+describe("deployed key lookup", () => {
+  it.each(["", "not a URL"])("refuses rather than crashes when the team domain is %j", async (domain) => {
+    for (const [path, who] of [["/mcp", null], ["/mcp", reader], ["/snapshot", null], ["/snapshot", writer]] as const) {
+      const request = new Request(origin + path, { method: "PUT", body: "{}", headers: await headers(who) });
+      expect((await deployed.fetch(request, { ...env, TEAM_DOMAIN: domain })).status).toBe(403);
+    }
   });
 });
 

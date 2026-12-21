@@ -1,6 +1,5 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import type { JWTVerifyGetKey } from "jose";
-import { isReader, isWriter, type AccessConfig } from "./auth";
+import { isReader, isWriter, type AccessConfig, type KeysFor } from "./auth";
 import { MAX_BYTES, snapshot } from "./snapshot";
 import { save } from "./store";
 import { fleetServer } from "./tools";
@@ -30,16 +29,16 @@ async function receive(request: Request, env: Env, now: number): Promise<Respons
   return (await save(env.DB, parsed.data)) ? reply(200, "stored") : reply(409, "a newer snapshot is already stored");
 }
 
-export function createApp(keysFor: (teamDomain: string) => JWTVerifyGetKey, now: () => number = Date.now) {
+export function createApp(keysFor: KeysFor, now: () => number = Date.now) {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const { pathname } = new URL(request.url);
       if (pathname === "/snapshot") {
-        if (!(await isWriter(request, env, keysFor(env.TEAM_DOMAIN)))) return reply(403, "not allowed");
+        if (!(await isWriter(request, env, keysFor))) return reply(403, "not allowed");
         return request.method === "PUT" ? receive(request, env, now()) : reply(405, "use PUT");
       }
       if (pathname === "/mcp") {
-        if (!(await isReader(request, env, keysFor(env.TEAM_DOMAIN)))) return reply(403, "not allowed");
+        if (!(await isReader(request, env, keysFor))) return reply(403, "not allowed");
         return createMcpHandler(() => fleetServer(env.DB, now)).fetch(request);
       }
       return reply(404, "not found");
