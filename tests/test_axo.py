@@ -194,6 +194,70 @@ class AxoBackendTests(unittest.TestCase):
         self.assertIn("$fleet-delivery delta", records[-1]["body"])
         self.assertIn("turn:1", records[-1]["body"])
 
+    def test_axo_btw_forks_prompts_reads_reply_and_closes_fork(self):
+        closed_file = self.base / "closed.txt"
+        btw_axo = self.base / "btw-axo"
+        btw_axo.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:2] == ['session', 'fork']:\n"
+            "    print(json.dumps({'id': 'fork-99'}))\n"
+            "elif args[:2] == ['session', 'prompt']:\n"
+            "    _ = sys.stdin.read()\n"
+            "    print(json.dumps({'accepted': True}))\n"
+            "elif args[:2] == ['session', 'show']:\n"
+            "    print(json.dumps({'id': 'fork-99', 'status': 'ready'}))\n"
+            "elif args[:3] == ['rpc', 'call', 'axo.managed.history']:\n"
+            "    print(json.dumps({'messages': [\n"
+            "        {'role': 'user', 'content': 'status?'},\n"
+            "        {'role': 'assistant', 'content': [{'type': 'text', 'text': 'all green'}]},\n"
+            "    ]}))\n"
+            "elif args[:2] == ['session', 'close']:\n"
+            f"    open({str(closed_file)!r}, 'w').write(args[args.index('--sid')+1])\n"
+            "    print(json.dumps({'closed': True}))\n"
+            "else:\n"
+            "    sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        btw_axo.chmod(btw_axo.stat().st_mode | stat.S_IXUSR)
+
+        prev = self.cli("fleet", "--axo", str(btw_axo), "btw", "engine", "status?",
+                        "--sid", "sid-123", "--preview")
+        self.assertEqual(prev["preview"], [str(btw_axo), "session", "fork", "--sid", "sid-123", "--json"])
+
+        res = self.cli("fleet", "--axo", str(btw_axo), "btw", "engine", "status?", "--sid", "sid-123")
+        self.assertEqual(res["reply"], "all green")
+        self.assertEqual(res["fork_id"], "fork-99")
+        self.assertEqual(closed_file.read_text(encoding="utf-8"), "fork-99")
+
+    def test_rex_send_falls_back_to_send_key_enter_when_submit_absent(self):
+        log_file = self.base / "rex-calls.jsonl"
+        fake_rex = self.base / "fake-rex"
+        fake_rex.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--help' in args:\n"
+            "    print('  --session\\n  --block\\n  --trim\\n  --cwd\\n  --shell\\n  --json')\n"
+            "else:\n"
+            f"    with open({str(log_file)!r}, 'a', encoding='utf-8') as f:\n"
+            "        f.write(json.dumps(args) + '\\n')\n"
+            "    print('ok')\n",
+            encoding="utf-8",
+        )
+        fake_rex.chmod(fake_rex.stat().st_mode | stat.S_IXUSR)
+
+        doc = self.cli("fleet", "--backend", "rex", "--rex", str(fake_rex), "doctor")
+        self.assertIn("send", doc["supported"])
+        self.cli("fleet", "--backend", "rex", "--rex", str(fake_rex),
+                 "send", "--session", "s", "--block", "b", "--message", "hello")
+        calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls, [
+            ["send", "--session", "s", "--block", "b", "--", "hello"],
+            ["send-key", "--session", "s", "--block", "b", "enter"],
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

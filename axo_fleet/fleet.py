@@ -165,10 +165,31 @@ class Rex:
     def __init__(self, executable: str = "rex"):
         self.executable = executable
 
-    def check(self, action: str) -> None:
-        command, flags = self.REQUIRED[action]
+    def _options(self, command: list[str]) -> set[str]:
         help_text = execute([self.executable, *command, "--help"], rex=True)
-        options = set(re.findall(r"^[ \t]*(?:-\w,\s+)?(--[\w-]+)(?=\s|$)", help_text, re.M))
+        return set(re.findall(r"^[ \t]*(?:-\w,\s+)?(--[\w-]+)(?=\s|$)", help_text, re.M))
+
+    def _send_uses_submit(self) -> bool:
+        options = self._options(["send"])
+        for flag in ("--session", "--block"):
+            if flag not in options:
+                raise ValueError(f"Rex send lacks {flag}")
+        if "--submit" in options:
+            return True
+        try:
+            key_options = self._options(["send-key"])
+        except ValueError:
+            raise ValueError("Rex send lacks --submit") from None
+        if "--session" in key_options and "--block" in key_options:
+            return False
+        raise ValueError("Rex send lacks --submit")
+
+    def check(self, action: str) -> None:
+        if action == "send":
+            self._send_uses_submit()
+            return
+        command, flags = self.REQUIRED[action]
+        options = self._options(command)
         for flag in flags:
             if flag not in options:
                 raise ValueError(f"Rex {action} lacks {flag}")
@@ -226,7 +247,14 @@ class Rex:
         else:
             if not message.strip() or not message.isprintable():
                 raise ValueError("send requires one printable operator message")
-            argv += ["--block", token(block), "--submit", "--", message]
+            if preview:
+                return {"preview": [*argv, "--block", token(block), "--submit", "--", message]}
+            if self._send_uses_submit():
+                return {"output": execute([*argv, "--block", token(block), "--submit", "--", message], rex=True)}
+            out = execute([*argv, "--block", token(block), "--", message], rex=True)
+            execute([self.executable, "send-key", "--session", token(session),
+                     "--block", token(block), "enter"], rex=True)
+            return {"output": out}
         if preview:
             return {"preview": argv}
         self.check(action)

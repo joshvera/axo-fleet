@@ -281,6 +281,98 @@ class Axo:
             "rex": opened,
         }
 
+    def btw(self, name: str, question: str, *, sid: str | None = None, timeout: int = 60,
+            preview: bool = False, registry: Registry | None = None) -> dict:
+        """Ask a quick question on a forked Axo session without disturbing the main turn."""
+        lane(name)
+        if not question.strip():
+            raise ValueError("btw requires a non-empty question")
+        if not 1 <= timeout <= 300:
+            raise ValueError("timeout must be 1 to 300 seconds")
+        resolved = self.resolve_sid(name, sid, registry)
+        fork_argv = self._base("session", "fork", "--sid", resolved, "--json")
+        if preview:
+            return {"preview": fork_argv, "session_id": resolved}
+
+        deadline = time.monotonic() + timeout
+        forked = self._run_json(fork_argv, timeout=min(timeout, 30))
+        if not isinstance(forked, dict) or not isinstance(forked.get("id"), str):
+            raise ValueError("axo session fork returned no session id")
+        fork_id = token(forked["id"])
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("btw timed out before sending question")
+            prompt_argv = self._base(
+                "session", "prompt",
+                "--sid", fork_id,
+                "--delivery", "turn",
+                "--message-file", "-",
+                "--json",
+            )
+            self._run_json(prompt_argv, stdin_text=question, timeout=min(remaining, 30))
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("btw timed out waiting for reply")
+                show = self._run_json(
+                    self._base("session", "show", "--sid", fork_id, "--json"),
+                    timeout=min(remaining, 15),
+                )
+                if isinstance(show, dict) and show.get("status") != "working":
+                    break
+                time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+            params = json.dumps({"agentId": fork_id, "limit": 10})
+            history = self._run_json(
+                self._base("rpc", "call", "axo.managed.history", "--params", params, "--json"),
+                timeout=min(max(1.0, deadline - time.monotonic()), 15),
+            )
+            reply = _last_assistant_text(history)
+            if not reply:
+                raise ValueError("forked session finished without an assistant reply")
+            return {
+                "backend": "axo",
+                "lane": name,
+                "session_id": resolved,
+                "fork_id": fork_id,
+                "reply": reply,
+            }
+        finally:
+            try:
+                execute_axo(
+                    self._base("session", "close", "--sid", fork_id, "--yes", "--json"),
+                    socket=self.socket,
+                    timeout=10,
+                )
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def _last_assistant_text(history: object) -> str | None:
+    if not isinstance(history, dict):
+        return None
+    messages = history.get("messages")
+    if not isinstance(messages, list):
+        return None
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if isinstance(message.get("text"), str) and message["text"].strip():
+            return message["text"].strip()
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+        if isinstance(content, list):
+            parts = [
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            ]
+            joined = "\n".join(part for part in parts if part).strip()
+            if joined:
+                return joined
+    return None
+
 
 def _extract_session_events(line: str) -> list[dict]:
     text = line.strip()

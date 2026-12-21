@@ -185,6 +185,12 @@ def dispatch(args: argparse.Namespace) -> None:
                 emit(axo.status(args.name, sid=args.sid, preview=args.preview, registry=registry))
             return
         if args.action == "btw":
+            if args.backend == "axo":
+                axo = axo_runtime.Axo(args.axo, args.socket)
+                with closing(Registry(inbox_path(args.state))) as registry:
+                    emit(axo.btw(args.name, args.text, sid=args.sid, timeout=args.timeout,
+                                 preview=args.preview, registry=registry))
+                return
             emit(btw.ask(args.rex, args.name, args.text, args.session, args.timeout,
                          inbox_path(args.state)))
             return
