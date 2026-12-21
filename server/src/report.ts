@@ -39,5 +39,9 @@ export function status(s: Snapshot, now: number) {
 export function jobReport(s: Snapshot, id: string, now: number) {
   const found = s.jobs?.find((job) => job.id === id);
   const outcome = found ? "found" : s.jobs === null ? "unreadable" : "not_in_snapshot";
-  return { ...freshness(s, now), outcome, job: found ?? null };
+  const report = freshness(s, now);
+  if (outcome === "not_in_snapshot") {
+    report.notes.push(`${id} is not in the last snapshot. A machine may leave out older finished jobs, so this does not mean that the job never existed.`);
+  }
+  return { ...report, outcome, job: found ?? null };
 }

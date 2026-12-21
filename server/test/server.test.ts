@@ -171,7 +171,9 @@ describe("tools", () => {
   it("returns one job's history", async () => {
     await put(fixtures.base);
     expect((await ask("fleet_job", { fleet: "demo", job: "JOB-1" })).job).toEqual(fixtures.base.jobs[0]);
-    expect((await ask("fleet_job", { fleet: "demo", job: "JOB-9" })).outcome).toBe("not_in_snapshot");
+    const missing = await ask("fleet_job", { fleet: "demo", job: "JOB-9" });
+    expect(missing).toMatchObject({ outcome: "not_in_snapshot", data: "current", job: null });
+    expect(missing.notes).toEqual([expect.stringContaining("does not mean that the job never existed")]);
   });
   it("reports a fleet it has never heard from as an error", async () => {
     const answer = await call("fleet_status", { fleet: "other" });

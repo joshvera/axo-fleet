@@ -4,7 +4,8 @@ A read-only MCP server that answers from the last snapshot your machine sent. It
 machine, start work or change anything.
 
 - `fleet_status(fleet)`: untaken, running and parked jobs, unread wakes, and the wake listener.
-- `fleet_job(fleet, job)`: one job's status history and result summaries.
+- `fleet_job(fleet, job)`: one job's status history and result summaries. A machine may send only open and recent jobs,
+  so an older one answers `not_in_snapshot`, which doesn't mean that it never existed.
 
 Every answer has a `data` field:
 
