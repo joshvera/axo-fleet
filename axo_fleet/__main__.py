@@ -10,12 +10,12 @@ import sys
 import time
 from typing import NoReturn
 
-from . import btw, guard
+from . import axo as axo_runtime, btw, guard
 from .delivery import decide
 from .evidence import verify, verify_handoff
 from .fleet import Lane, Rex
 from .inputs import fields, parse
-from .state import inbox_path
+from .state import Registry, inbox_path
 from .watch import SIDE_CHAT, Event, Inbox, classify_turn
 
 
@@ -27,50 +27,81 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="axo-fleet", allow_abbrev=False)
     cli.add_argument("--state", type=Path, help="local inbox directory")
     groups = cli.add_subparsers(dest="group", required=True)
-    fleet = groups.add_parser("fleet", help="Git worktrees and explicit Rex operations")
-    fleet.add_argument("--rex", default="rex", help="trusted executable name or path")
+    fleet = groups.add_parser("fleet", help="Git worktrees and explicit Axo/Rex operations")
+    fleet.add_argument("--backend", choices=("axo", "rex"), default="axo",
+                       help="lane runtime backend (default: axo)")
+    fleet.add_argument("--axo", default="axo", help="trusted axo executable name or path")
+    fleet.add_argument("--socket", help="explicit Axo daemon socket path")
+    fleet.add_argument("--rex", default="rex", help="trusted rex executable name or path")
     commands = fleet.add_subparsers(dest="action", required=True)
     create = commands.add_parser("create", help="branch from local HEAD into a sibling worktree")
     create.add_argument("name")
     create.add_argument("--preview", action="store_true")
+    create.add_argument("--agent", choices=axo_runtime.AGENTS,
+                        help="target harness; skips Codex profile for non-codex agents")
     access = create.add_mutually_exclusive_group()
     access.add_argument("--network", action="store_true")
     access.add_argument(
         "--full-access", action="store_true",
         help="run this lane's Codex without a sandbox (for example, to start a browser)",
     )
-    commands.add_parser("doctor", help="probe Rex help; send needs --submit (Rex 1.0.2-preview.2+)")
+    commands.add_parser("doctor", help="check Axo daemon/agents or probe Rex capabilities")
     profile = commands.add_parser("profile", help="print lane TOML or replace it with --write")
     profile.add_argument("name")
     profile.add_argument("--network", action="store_true")
     profile.add_argument("--write", action="store_true")
+    attach = commands.add_parser("attach", help="mirror an Axo lane in Rex via axo attach",
+                                 allow_abbrev=False)
+    attach.add_argument("name")
+    attach.add_argument("--sid", help="explicit Axo session UUID")
+    attach.add_argument("--session", default="Axo", help="target Rex session label or ID (default: Axo)")
+    attach.add_argument("--preview", action="store_true")
+    status = commands.add_parser("status", help="check an Axo lane's status and idle state",
+                                 allow_abbrev=False)
+    status.add_argument("name", nargs="?")
+    status.add_argument("--sid", help="explicit Axo session UUID")
+    status.add_argument("--preview", action="store_true")
     side = commands.add_parser("btw", help="ask a named lane in a side chat", allow_abbrev=False)
     side.add_argument("name")
     side.add_argument("text")
+    side.add_argument("--sid", help="explicit Axo session UUID")
     side.add_argument("--session", help="Rex session (defaults to the current session)")
     side.add_argument("--timeout", type=int, default=60, help="total seconds, including close")
+    side.add_argument("--preview", action="store_true")
     for action in (*Rex.REQUIRED, "restart"):
         sub = commands.add_parser(action, allow_abbrev=False)
-        sub.add_argument("--session", required=True)
-        sub.add_argument("--preview", action="store_true", help="print argv without calling Rex")
-        if action == "launch":
-            sub.add_argument("--read-only", action="store_true")
-        if action == "restart":
-            sub.add_argument("--rollout", type=Path, help="specific lane session JSONL")
-            sub.add_argument("--write", action="store_true", help="upgrade a read-only lane")
+        sub.add_argument("--session", help="Rex session (required for --backend rex)")
+        sub.add_argument("--preview", action="store_true", help="print argv without invoking runtime")
         if action in ("launch", "restart"):
             # Option-like values can trigger a parse error before input validation.
             sub.error = launch_error
             sub.add_argument("name")
-            sub.add_argument("--model", help="Codex model for this launch")
+            sub.add_argument("--agent", choices=axo_runtime.AGENTS, default="pi",
+                             help="Axo harness (default: pi)")
+            sub.add_argument("--model", help="Codex model for this launch (Rex backend)")
             sub.add_argument(
                 "--effort", help="Reasoning effort (low, medium, high). Fleet excludes "
                 "xhigh, max, ultra and persistent to limit costs across lanes.",
             )
+        if action == "launch":
+            sub.add_argument("--read-only", action="store_true")
+        if action == "restart":
+            sub.add_argument("--sid", help="explicit Axo session UUID")
+            sub.add_argument("--fresh", action="store_true",
+                             help="start a fresh Axo session instead of recovering the prior one")
+            sub.add_argument("--rollout", type=Path, help="specific lane session JSONL (Rex backend)")
+            sub.add_argument("--write", action="store_true", help="upgrade a read-only lane (Rex backend)")
         if action in ("send", "capture"):
-            sub.add_argument("--block", required=True)
+            sub.add_argument("name", nargs="?", help="lane name (Axo backend)")
+            sub.add_argument("--sid", help="explicit Axo session UUID")
+            sub.add_argument("--block", help="Rex block ID (required for --backend rex)")
+        if action == "capture":
+            sub.add_argument("--limit", type=int, default=20,
+                             help="maximum history entries to fetch on Axo (default: 20)")
         if action == "send":
             sub.add_argument("--message", required=True, help="submit one trusted operator message")
+            sub.add_argument("--delivery", choices=axo_runtime.DELIVERIES, default="followUp",
+                             help="Axo delivery mode (default: followUp)")
 
     rules = groups.add_parser("guard-rules", help="print a pinned Codex rule for the macOS guard")
     guard.options(rules)
@@ -117,7 +148,13 @@ def dispatch(args: argparse.Namespace) -> None:
 
     if args.group == "fleet":
         if args.action == "create":
-            emit(Lane(Path.cwd(), args.name).create(args.preview, args.full_access, args.network))
+            write_profile = (
+                args.agent in (None, "codex") or args.network or args.full_access
+                or args.backend == "rex"
+            )
+            emit(Lane(Path.cwd(), args.name).create(
+                args.preview, args.full_access, args.network, write_profile=write_profile,
+            ))
             return
         if args.action == "profile":
             tree = Lane(Path.cwd(), args.name)
@@ -128,9 +165,41 @@ def dispatch(args: argparse.Namespace) -> None:
             else:
                 print(content, end="")
             return
+        if args.action == "attach":
+            axo = axo_runtime.Axo(args.axo, args.socket)
+            with closing(Registry(inbox_path(args.state))) as registry:
+                emit(axo.attach(args.name, sid=args.sid, rex_executable=args.rex,
+                                rex_session=args.session, preview=args.preview, registry=registry))
+            return
+        if args.action == "status":
+            axo = axo_runtime.Axo(args.axo, args.socket)
+            with closing(Registry(inbox_path(args.state))) as registry:
+                emit(axo.status(args.name, sid=args.sid, preview=args.preview, registry=registry))
+            return
         if args.action == "btw":
             emit(btw.ask(args.rex, args.name, args.text, args.session, args.timeout,
                          inbox_path(args.state)))
+            return
+        if args.backend == "axo":
+            axo = axo_runtime.Axo(args.axo, args.socket)
+            if args.action == "doctor":
+                emit(axo.doctor())
+                return
+            with closing(Registry(inbox_path(args.state))) as registry:
+                if args.action == "launch":
+                    emit(axo.launch(Lane(Path.cwd(), args.name), agent=args.agent,
+                                    preview=args.preview, registry=registry))
+                elif args.action == "list":
+                    emit(axo.list(preview=args.preview, registry=registry))
+                elif args.action == "send":
+                    emit(axo.send(args.name, args.message, sid=args.sid, delivery=args.delivery,
+                                  preview=args.preview, registry=registry))
+                elif args.action == "capture":
+                    emit(axo.capture(args.name, sid=args.sid, limit=args.limit,
+                                     preview=args.preview, registry=registry))
+                elif args.action == "restart":
+                    emit(axo.restart(Lane(Path.cwd(), args.name), sid=args.sid, agent=args.agent,
+                                     fresh=args.fresh, preview=args.preview, registry=registry))
             return
         rex = Rex(args.rex)
         if args.action == "doctor":
@@ -138,12 +207,16 @@ def dispatch(args: argparse.Namespace) -> None:
                 rex.check(action)
             emit({"supported": list(Rex.REQUIRED)})
             return
+        if not args.session:
+            raise ValueError("--session is required for --backend rex")
+        if args.action in ("send", "capture") and not args.block:
+            raise ValueError("--block is required for --backend rex")
         tree = Lane(Path.cwd(), args.name) if args.action in ("launch", "restart") else None
         emit(rex.invoke(args.action, args.session, worktree=tree, preview=args.preview,
                         read_only=getattr(args, "read_only", False), write=getattr(args, "write", False),
                         rollout=getattr(args, "rollout", None),
                         model=getattr(args, "model", None), effort=getattr(args, "effort", None),
-                        block=getattr(args, "block", ""), message=getattr(args, "message", "")))
+                        block=getattr(args, "block", "") or "", message=getattr(args, "message", "")))
         return
 
     if args.group == "check-bundle":

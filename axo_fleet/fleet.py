@@ -67,7 +67,16 @@ class Lane:
         self.root = root.resolve()
         if git(self.root, "rev-parse", "--show-toplevel") != str(self.root):
             raise ValueError("run from the repository root")
-        self.path = self.root.with_name(f"{self.root.name}.fleet-{name}")
+        legacy = self.root.with_name(f"{self.root.name}.fleet-{name}")
+        sibling = self.root.with_name(f"fleet-{name}")
+        if legacy.exists() or legacy.is_symlink():
+            self.path = legacy
+        elif self.root.name == "main":
+            # <repo>/main + sibling <repo>/fleet-<name> keeps every lane inside <repo>/
+            # so an Axo coordinator rooted at <repo>/ satisfies workspace containment.
+            self.path = sibling
+        else:
+            self.path = legacy
         self.branch = f"fleet/{name}"
         digest = hashlib.sha256(str(self.path).encode()).hexdigest()[:8]
         self.profile = f"fleet-{self.name}-{digest}"
@@ -85,7 +94,8 @@ class Lane:
             return False
         return config.get("default_permissions") == FULL_ACCESS
 
-    def create(self, preview: bool, full_access: bool = False, network: bool = False) -> dict:
+    def create(self, preview: bool, full_access: bool = False, network: bool = False,
+               *, write_profile: bool = True) -> dict:
         head = sha(git(self.root, "rev-parse", "--verify", "HEAD"))
         if self.path.exists() or self.path.is_symlink():
             raise ValueError("worktree destination already exists")
@@ -97,9 +107,13 @@ class Lane:
                     "git twig new failed. Check git twig --version and inspect "
                     "git worktree list before retrying."
                 ) from exc
-            self.write_text(self.profile_content(full_access, network))
-        return {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview,
-                "codex_profile": self.profile, "full_access": full_access}
+            if write_profile:
+                self.write_text(self.profile_content(full_access, network))
+        result = {"branch": self.branch, "path": str(self.path), "head": head, "preview": preview,
+                  "full_access": full_access}
+        if write_profile:
+            result["codex_profile"] = self.profile
+        return result
 
     def profile_content(self, full_access: bool = False, network: bool = False) -> str:
         header = (f"# Written by axo-fleet for {json.dumps(str(self.path))}.\n"

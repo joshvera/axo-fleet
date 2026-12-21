@@ -27,7 +27,7 @@ def demo(repo: Path) -> None:
     subprocess.run(["git", "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid",
                     "commit", "-q", "--allow-empty", "-m", "start"], cwd=repo, env=env, check=True)
     head = cli("fleet", "create", "engine")["head"]
-    cli("fleet", "launch", "engine", "--session", "demo", "--preview")
+    cli("fleet", "launch", "engine", "--agent", "pi", "--preview")
     cli("watch", "init", "--self", "operator")
     for key, kind, actor in [("turn:1", "agent", "dev"), ("run:1", "ci", "runner")]:
         cli("watch", "ingest", data=dict(id=key, kind=kind, actor=actor, lane="engine", head=head))

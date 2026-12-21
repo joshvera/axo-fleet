@@ -157,7 +157,7 @@ elif sys.argv[1:] == ["ls", "--session", "s", "--json"]:
 else:
     sys.exit(6)
 """)
-        result = self.cli("fleet", "--rex", sys.executable, "list", "--session", "s")
+        result = self.cli("fleet", "--backend", "rex", "--rex", sys.executable, "list", "--session", "s")
         self.assertEqual(json.loads(result["output"]), [{"id": "block:example"}])
         self.assertTrue((self.root / "probe-had-home").exists())
 
@@ -203,13 +203,13 @@ else:
         name = created["codex_profile"]
         config = tomllib.loads((codex / f"{name}.config.toml").read_text())
         self.assertEqual(config, {"default_permissions": ":danger-full-access"})
-        preview = self.cli("fleet", "--rex", "rex", "launch", "renderer", "--session", "s",
+        preview = self.cli("fleet", "--backend", "rex", "--rex", "rex", "launch", "renderer", "--session", "s",
                            "--preview")
         self.assertEqual(preview["preview"][-6:],
                          ["--", "codex", "-p", name, "-s", "danger-full-access"])
 
         self.assertFalse(self.cli("fleet", "create", "engine")["full_access"])
-        preview = self.cli("fleet", "--rex", "rex", "launch", "engine", "--session", "s",
+        preview = self.cli("fleet", "--backend", "rex", "--rex", "rex", "launch", "engine", "--session", "s",
                            "--preview")
         self.assertNotIn("-s", preview["preview"])
 
@@ -224,7 +224,7 @@ else:
         self.cli("fleet", "create", "engine")
         for config in (Path(self.env["HOME"]) / ".codex").iterdir():
             config.unlink()
-        cmd = ("fleet", "launch", "engine", "--session", "s", "--preview")
+        cmd = ("fleet", "--backend", "rex", "launch", "engine", "--session", "s", "--preview")
         self.assertIn("profile", self.cli(*cmd, code=2)["error"])
         self.assertEqual(self.cli(*cmd, "--read-only")["preview"][-3:], ["codex", "-s", "read-only"])
 
@@ -254,7 +254,7 @@ else:
         log.write_text("".join(json.dumps(r)+"\n" for r in [meta, writable, readonly, report]))
         other = sessions / "rollout-2.jsonl"
         other.write_text(json.dumps(dict(type="session_meta", payload=dict(cwd=str(self.root), id="other"))))
-        cmd = ("fleet", "restart", "engine", "--session", "s", "--preview")
+        cmd = ("fleet", "--backend", "rex", "restart", "engine", "--session", "s", "--preview")
         self.assertEqual(self.cli(*cmd)["preview"][-4:], ["resume", "old-id", "-s", "read-only"])
         argv = self.cli(*cmd, "--write")["preview"]
         self.assertEqual(argv[argv.index("--cwd")+1], str(self.lane))
@@ -274,7 +274,7 @@ else:
         meta = dict(type="session_meta", payload=dict(cwd=str(self.lane), id="session"))
         context = dict(type="turn_context", payload=dict(sandbox_policy=dict(type="read-only")))
         complete = (json.dumps(meta) + "\n" + json.dumps(context) + "\n").encode()
-        cmd = ("fleet", "restart", "engine", "--session", "s", "--rollout", str(log), "--preview")
+        cmd = ("fleet", "--backend", "rex", "restart", "engine", "--session", "s", "--rollout", str(log), "--preview")
         for tail in [b'{"type":', b'{"message":"\xf0\x9f']:
             log.write_bytes(complete + tail)
             self.assertEqual(self.cli(*cmd)["preview"][-4:], ["resume", "session", "-s", "read-only"])
@@ -288,18 +288,18 @@ else:
         for option in ("--model=Bad", "--model=a:b", "--model=a b", "--model=",
                        "--model=-flag", "--effort=xhigh", "--effort="):
             with self.subTest(option=option):
-                result = self.cli("fleet", "--rex", sys.executable, "launch", "engine",
+                result = self.cli("fleet", "--backend", "rex", "--rex", sys.executable, "launch", "engine",
                                   "--session", "s", option, code=2)
                 self.assertIn("error", result)
                 self.assertFalse((self.root / "rex-called").exists())
-        result = self.cli("fleet", "--rex", sys.executable, "launch", "engine",
+        result = self.cli("fleet", "--backend", "rex", "--rex", sys.executable, "launch", "engine",
                           "--session", "s", "--model", "-flag", code=2)
         self.assertIn("error", result)
         self.assertFalse((self.root / "rex-called").exists())
 
     def test_fake_rex_argv_environment_and_missing_capability(self):
         profile = self.cli("fleet", "create", "engine")["codex_profile"]
-        preview = self.cli("fleet", "--rex", "missing-executable", "launch", "engine",
+        preview = self.cli("fleet", "--backend", "rex", "--rex", "missing-executable", "launch", "engine",
                            "--session", "example", "--preview")
         self.assertEqual(preview["preview"][-4:], ["--", "codex", "-p", profile])
         # Use Python as the executable and these temporary scripts as its subcommands.
@@ -313,7 +313,7 @@ else:
 '''
         for command in ("window", "block", "capture", "send"):
             (self.root / command).write_text(fake)
-        rex = ("fleet", "--rex", sys.executable)
+        rex = ("fleet", "--backend", "rex", "--rex", sys.executable)
         self.cli(*rex, "doctor")
         launch = ["window", "new", "--session", "s", "--cwd", str(self.lane),
                   "--shell", "none", "--json", "engine", "--", "codex", "-p", profile]
