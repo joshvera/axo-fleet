@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from codex_fleet.fleet import git
+from axo_fleet.fleet import git
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,7 +33,7 @@ class CliTests(unittest.TestCase):
                                        stderr=subprocess.PIPE).strip()
 
     def cli(self, *argv, data=None, code=0, empty=False):
-        p = subprocess.run([sys.executable, "-B", "-P", "-m", "codex_fleet", *argv],
+        p = subprocess.run([sys.executable, "-B", "-P", "-m", "axo_fleet", *argv],
                            cwd=self.root, env=self.env, input=json.dumps(data),
                            text=True, capture_output=True, timeout=10)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
@@ -47,7 +47,7 @@ class CliTests(unittest.TestCase):
         self.assertTrue(current.is_relative_to(self.env["HOME"]))
         self.cli("watch", "init", "--self", "owner")
         self.assertEqual(current.stat().st_mode & 0o077, 0)
-        legacy = self.root / ".codex-fleet"
+        legacy = self.root / ".axo-fleet"
         self.cli("--state", str(legacy), "watch", "init", "--self", "old")
         self.assertIn("two inboxes", self.cli("watch", "pending", code=2)["error"])
         self.env["HOME"] = str(self.root.parent / "alternate")
@@ -55,15 +55,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.cli("watch", "pending")["pending"], [])
 
     def test_platform_state_paths(self):
-        from codex_fleet.state import default_state
+        from axo_fleet.state import default_state
         with patch.dict(os.environ, HOME="/home/example", XDG_STATE_HOME="/custom"):
             with patch.object(sys, "platform", "linux"):
-                self.assertEqual(default_state().parent, Path("/custom/codex-fleet"))
+                self.assertEqual(default_state().parent, Path("/custom/axo-fleet"))
                 os.environ["XDG_STATE_HOME"] = "relative"
-                self.assertEqual(default_state().parent, Path("/home/example/.local/state/codex-fleet"))
+                self.assertEqual(default_state().parent, Path("/home/example/.local/state/axo-fleet"))
             with patch.object(sys, "platform", "darwin"):
                 self.assertEqual(default_state().parent,
-                                 Path("/home/example/Library/Application Support/codex-fleet"))
+                                 Path("/home/example/Library/Application Support/axo-fleet"))
 
     def test_brief_keeps_heads_separate_and_does_not_ack(self):
         self.cli("watch", "init", "--self", "operator")
@@ -234,7 +234,7 @@ else:
         target = Path(self.env["HOME"]) / ".codex" / f"{name}.config.toml"
         before = target.read_text()
         cmd = ("fleet", "profile", "engine", "--network")
-        text = subprocess.check_output([sys.executable, "-P", "-m", "codex_fleet", *cmd],
+        text = subprocess.check_output([sys.executable, "-P", "-m", "axo_fleet", *cmd],
                                        cwd=self.root, env=self.env, text=True)
         self.assertEqual(target.read_text(), before)
         self.assertEqual(tomllib.loads(text)["permissions"][name]["network"],
@@ -349,7 +349,7 @@ else:
         self.cli("watch", "init", "--self", "operator")
         event = dict(id="alert", kind="blocker", lane="engine", actor="worker", head=self.head)
         self.cli("watch", "ingest", data=event)
-        with subprocess.Popen([sys.executable, "-B", "-P", "-m", "codex_fleet", "watch", "run"],
+        with subprocess.Popen([sys.executable, "-B", "-P", "-m", "axo_fleet", "watch", "run"],
                               cwd=self.root, env=self.env, stdout=subprocess.PIPE) as listener:
             try:
                 self.assertTrue(select.select([listener.stdout], [], [], 5)[0])

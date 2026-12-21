@@ -102,7 +102,7 @@ class Lane:
                 "codex_profile": self.profile, "full_access": full_access}
 
     def profile_content(self, full_access: bool = False, network: bool = False) -> str:
-        header = (f"# Written by codex-fleet for {json.dumps(str(self.path))}.\n"
+        header = (f"# Written by axo-fleet for {json.dumps(str(self.path))}.\n"
                   "# Delete it once the lane is gone.\n")
         if full_access:
             return header + f"default_permissions = {json.dumps(FULL_ACCESS)}\n"
@@ -117,7 +117,7 @@ class Lane:
     def write_text(self, text: str) -> None:
         target = self.profile_path
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".codex-fleet-")
+        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".axo-fleet-")
         try:
             with os.fdopen(fd, "w") as handle:
                 handle.write(text)

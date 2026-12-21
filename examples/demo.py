@@ -14,9 +14,9 @@ def demo(repo: Path) -> None:
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
     def cli(*args: str, data: dict | None = None) -> dict:
-        print(">", "codex-fleet", "--state", ".codex-fleet", *args, flush=True)
+        print(">", "axo-fleet", "--state", ".axo-fleet", *args, flush=True)
         output = subprocess.check_output(
-            [sys.executable, "-B", "-P", "-m", "codex_fleet", "--state", ".codex-fleet", *args], input=json.dumps(data),
+            [sys.executable, "-B", "-P", "-m", "axo_fleet", "--state", ".axo-fleet", *args], input=json.dumps(data),
             cwd=repo, env=env, timeout=25, text=True,
         )
         print(output, end="")
@@ -35,11 +35,11 @@ def demo(repo: Path) -> None:
     policy = dict(routes={"engine": ["peer"]}, slots=1, budget=10, reserve=2, required=["test"])
     status = dict(head=head, author="dev", active=[], spent=3, cost=5, review=None,
                   checks={"test": dict(head=head, result="success")})
-    local = repo / ".codex-fleet"
+    local = repo / ".axo-fleet"
     (local / "policy.json").write_text(json.dumps(policy))
     evidence = local / "status.json"
     evidence.write_text(json.dumps(status))
-    advice = ("delivery", "engine", ".codex-fleet/policy.json", ".codex-fleet/status.json",
+    advice = ("delivery", "engine", ".axo-fleet/policy.json", ".axo-fleet/status.json",
               "--event", "run:1")
     cli(*advice)
     status["review"] = dict(reviewer="peer", head=head, verdict="READY")

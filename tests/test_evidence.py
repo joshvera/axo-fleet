@@ -5,7 +5,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from codex_fleet.evidence import verify
+from axo_fleet.evidence import verify
 
 
 def git(directory: Path, *args: str) -> str:
@@ -125,7 +125,7 @@ class EvidenceTests(unittest.TestCase):
             os.chdir(original)
 
     def test_handoff_fetches_only_the_advertised_commit_or_checks_a_bundle(self):
-        from codex_fleet.evidence import verify_handoff
+        from axo_fleet.evidence import verify_handoff
         self.assertEqual(verify_handoff(self.record()), verify(self.record()))
         remote = self.root / "bare"
         git(self.root, "init", "--bare", str(remote))
@@ -141,12 +141,12 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(verify_handoff(record), dict(action="branch-verified", **record))
         self.assertEqual(git(self.target, "cat-file", "-t", self.head), "commit")
         self.assertEqual(git(self.target, "rev-parse", "HEAD"), self.parent)
-        self.assertEqual(git(self.target, "for-each-ref", "refs/codex-fleet/"), "")
+        self.assertEqual(git(self.target, "for-each-ref", "refs/axo-fleet/"), "")
 
     def test_ref_moving_between_advertisement_and_fetch_is_rejected(self):
-        from codex_fleet.evidence import verify_handoff
+        from axo_fleet.evidence import verify_handoff
         from unittest.mock import patch
-        from codex_fleet.fleet import git as real_git
+        from axo_fleet.fleet import git as real_git
         remote = self.root / "origin"
         git(self.root, "init", "--bare", str(remote))
         git(self.target, "remote", "add", "origin", str(remote))
@@ -159,6 +159,6 @@ class EvidenceTests(unittest.TestCase):
                 git(self.source, "push", str(remote), "HEAD:refs/heads/topic")
             return result
 
-        with patch("codex_fleet.evidence.git", moving_origin), self.assertRaisesRegex(ValueError, "moved"):
+        with patch("axo_fleet.evidence.git", moving_origin), self.assertRaisesRegex(ValueError, "moved"):
             verify_handoff(dict(branch="topic", head=self.head))
-        self.assertEqual(git(self.target, "for-each-ref", "refs/codex-fleet/"), "")
+        self.assertEqual(git(self.target, "for-each-ref", "refs/axo-fleet/"), "")

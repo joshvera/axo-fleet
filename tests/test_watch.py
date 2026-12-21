@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from codex_fleet.inputs import parse
-from codex_fleet.watch import Event, Inbox
+from axo_fleet.inputs import parse
+from axo_fleet.watch import Event, Inbox
 
 
 def event(key: str, kind: str = "agent", actor: str = "worker") -> Event:

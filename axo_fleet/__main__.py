@@ -24,7 +24,7 @@ def launch_error(message: str) -> NoReturn:
 
 
 def parser() -> argparse.ArgumentParser:
-    cli = argparse.ArgumentParser(prog="codex-fleet", allow_abbrev=False)
+    cli = argparse.ArgumentParser(prog="axo-fleet", allow_abbrev=False)
     cli.add_argument("--state", type=Path, help="local inbox directory")
     groups = cli.add_subparsers(dest="group", required=True)
     fleet = groups.add_parser("fleet", help="Git worktrees and explicit Rex operations")

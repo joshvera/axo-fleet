@@ -9,8 +9,8 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from codex_fleet import guard
-from codex_fleet.fleet import profile_text
+from axo_fleet import guard
+from axo_fleet.fleet import profile_text
 
 
 class GuardTests(unittest.TestCase):

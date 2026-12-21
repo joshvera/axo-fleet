@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from codex_fleet import btw
-from codex_fleet.rollout import previous, side_parent
-from codex_fleet.watch import classify_turn
+from axo_fleet import btw
+from axo_fleet.rollout import previous, side_parent
+from axo_fleet.watch import classify_turn
 
 MAIN = "• Working (12s • esc to interrupt)\n\n› Ask Codex to do anything\n  ? for shortcuts"
 FOOT = "› Ask Codex to do anything\n  Side from main thread · ctrl+/ to switch · ctrl+c to archive"
@@ -115,7 +115,7 @@ class SideChatTests(unittest.TestCase):
         self.assertEqual(self.commands[-1], ["send-key", "right", "enter"])
 
     def test_unknown_rollout_is_distinct_from_confirmed_main(self):
-        from codex_fleet.rollout import turn_owner
+        from axo_fleet.rollout import turn_owner
         root = self.directory / "sessions/2026/12/18"
         root.mkdir(parents=True)
         path = root / "rollout-date-main.jsonl"

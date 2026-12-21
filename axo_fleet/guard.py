@@ -128,7 +128,7 @@ def run(roots: list[Path], limits: Limits, command: list[str]) -> int:
         raise ValueError("guard requires macOS Seatbelt; refusing unconfined execution")
     argv = seatbelt(roots, command)
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    with reserve(home / "Library/Caches/codex-fleet", limits.slots):
+    with reserve(home / "Library/Caches/axo-fleet", limits.slots):
         baseline = resources(roots, limits)
         return supervise(argv, roots, limits, baseline)
 

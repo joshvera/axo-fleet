@@ -78,7 +78,7 @@ def verify(record: object) -> dict:
         head = _object_id(value["head"], object_format)
         git(repository, "cat-file", "-e", f"{parent}^{{commit}}")
 
-        with tempfile.TemporaryDirectory(prefix="codex-fleet-bundle-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="axo-fleet-bundle-") as temporary:
             scratch = Path(temporary)
             copied_bundle = scratch / "bundle"
             shutil.copyfile(bundle, copied_bundle)
@@ -135,7 +135,7 @@ def verify_handoff(record: object, *, branch_prefix: str | None = None) -> dict:
         raise ValueError("advertised head is not the origin branch tip")
 
     # Neither FETCH_HEAD nor a tracking ref is private to this verification.
-    temporary = f"refs/codex-fleet/{uuid.uuid4().hex}"
+    temporary = f"refs/axo-fleet/{uuid.uuid4().hex}"
     try:
         git(root, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
             "--refmap=", "origin", f"{ref}:{temporary}")
