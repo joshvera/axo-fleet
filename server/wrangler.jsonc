@@ -1,0 +1,23 @@
+// Template and test configuration. Copy to wrangler.local.jsonc (ignored by Git) and fill in your own
+// values to deploy. None of them is a secret, but they identify your account.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fleet-status",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Cloudflare Access protects the custom domain only, so no other address may reach the Worker.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "fleet.example.com", "custom_domain": true }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "fleet-status", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  "vars": {
+    "TEAM_DOMAIN": "https://example.cloudflareaccess.com",
+    "READER_AUDIENCE": "reader-application-audience",
+    "READER_EMAIL": "reader@example.com",
+    "WRITER_AUDIENCE": "writer-application-audience",
+    "WRITER_CLIENT_ID": "writer.access"
+  },
+  "observability": { "enabled": true }
+}

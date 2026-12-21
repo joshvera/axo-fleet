@@ -154,6 +154,13 @@ axo-fleet guard-rules --write-root ../fleet-parser --slots 2 --seconds 1200
 Generates a pinned Seatbelt build-guard prefix rule with bounded slots, RSS, swap growth,
 and free-disk floor.
 
+## Read-only status server
+
+[`server/`](server/README.md) is an optional MCP server on Cloudflare Workers. Your machine sends it
+snapshots with `axo-fleet publish`, and remote agents read them with two tools, `fleet_status` and
+`fleet_job`. It has no path back to your machine. Its npm packages are separate from the Python tool,
+which stays dependency-free.
+
 ## Architecture Notes
 
 See [`docs/RFD0001-axo-native-fleet.md`](docs/RFD0001-axo-native-fleet.md) for the full

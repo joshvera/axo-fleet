@@ -1,0 +1,43 @@
+{
+  "base": {
+    "version": 1,
+    "fleet": "demo",
+    "taken_at": "2026-12-21T12:00:00Z",
+    "listener": "running",
+    "jobs": [
+      {"id": "JOB-1", "kind": "build", "queued_at": "2026-12-21T10:00:00Z", "history": [
+        {"at": "2026-12-21T10:01:00Z", "status": "taken", "summary": "started"},
+        {"at": "2026-12-21T10:30:00Z", "status": "done", "summary": "all checks passed"}]},
+      {"id": "JOB-2", "kind": "build", "queued_at": "2026-12-21T11:00:00Z", "history": [
+        {"at": "2026-12-21T11:01:00Z", "status": "taken", "summary": "started"}]},
+      {"id": "JOB-3", "kind": "merge", "queued_at": "2026-12-21T11:05:00Z", "history": [
+        {"at": "2026-12-21T11:06:00Z", "status": "parked", "summary": "waits for a person"}]},
+      {"id": "JOB-4", "kind": "push", "queued_at": "2026-12-21T11:50:00Z", "history": []}
+    ],
+    "wakes": [{"id": "wake-1", "source": "coordinator", "kind": "signal", "received_at": "2026-12-21T11:58:00Z"}],
+    "problems": []
+  },
+  "valid": {
+    "nothing queued": {"jobs": [], "wakes": []},
+    "unreadable queue with a reason": {"jobs": null, "problems": ["the queue could not be read"]},
+    "unknown listener with a reason": {"listener": "unknown", "problems": ["the process list could not be read"]}
+  },
+  "invalid": {
+    "unreadable queue without a reason": {"jobs": null},
+    "unreadable wakes without a reason": {"wakes": null},
+    "unknown listener without a reason": {"listener": "unknown"},
+    "other version": {"version": 2},
+    "boolean version": {"version": true},
+    "bad fleet name": {"fleet": "Demo Fleet"},
+    "local time": {"taken_at": "2026-12-21T12:00:00-06:00"},
+    "impossible time": {"taken_at": "2026-13-41T12:00:00Z"},
+    "extra field": {"path": "/tmp/queue"},
+    "unknown status": {"jobs": [{"id": "JOB-1", "kind": "build", "queued_at": "2026-12-21T10:00:00Z", "history": [
+      {"at": "2026-12-21T10:01:00Z", "status": "healthy", "summary": ""}]}]},
+    "extra job field": {"jobs": [{"id": "JOB-1", "kind": "build", "queued_at": "2026-12-21T10:00:00Z", "history": [], "description": "private"}]},
+    "duplicate job": {"jobs": [
+      {"id": "JOB-1", "kind": "build", "queued_at": "2026-12-21T10:00:00Z", "history": []},
+      {"id": "JOB-1", "kind": "build", "queued_at": "2026-12-21T10:00:00Z", "history": []}]},
+    "empty problem": {"problems": [""]}
+  }
+}

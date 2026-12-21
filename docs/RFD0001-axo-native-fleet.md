@@ -34,7 +34,9 @@ Axo natively provides structured multi-harness session management (`axo session 
 
 ## Non-goals
 
-- Reimplementing Axo's daemon, relay, or MCP servers inside `axo-fleet`.
+- Reimplementing Axo's daemon, relay, or MCP servers inside `axo-fleet`. The optional
+  [status server](../server/README.md) copies no Axo tool: it answers read-only questions about
+  the job queue and wake inbox, which Axo does not know about.
 - Automatic pushing, PR creation, or merging without operator authority.
 - Changing the pure `delivery.decide()` or `evidence.verify_handoff()` trust model.
 
