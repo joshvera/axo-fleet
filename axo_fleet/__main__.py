@@ -11,7 +11,7 @@ import sys
 import time
 from typing import NoReturn
 
-from . import axo as axo_runtime, btw, guard
+from . import axo as axo_runtime, btw, guard, publish
 from .delivery import decide
 from .evidence import verify, verify_handoff
 from .fleet import Lane, Rex
@@ -126,6 +126,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--axo", default="axo", help="trusted axo executable name or path")
     run.add_argument("--socket", help="explicit Axo daemon socket path")
 
+    publisher = groups.add_parser("publish", help="send a fleet snapshot from stdin to the status server")
+    publisher.add_argument("--check", action="store_true", help="only check the snapshot")
+    publisher.add_argument("--url", help="the server's /snapshot address")
+    publisher.add_argument("--credentials", type=Path, help="owner-only JSON file with an Access service token")
+
     groups.add_parser("check-bundle", help="verify a local bundle handoff from stdin")
     handoff = groups.add_parser("check-handoff", help="verify pushed branch or bundle from stdin")
     delivery = groups.add_parser("delivery", help="recommend a next step for a clean local lane")
@@ -227,6 +232,15 @@ def dispatch(args: argparse.Namespace) -> None:
                         rollout=getattr(args, "rollout", None),
                         model=getattr(args, "model", None), effort=getattr(args, "effort", None),
                         block=getattr(args, "block", "") or "", message=getattr(args, "message", "")))
+        return
+
+    if args.group == "publish":
+        snapshot = publish.check(parse(sys.stdin.read()))
+        if not args.check:
+            if not args.url or not args.credentials:
+                raise ValueError("--url and --credentials are required unless --check is given")
+            publish.send(args.url, snapshot, publish.credentials(args.credentials))
+        emit({"fleet": snapshot["fleet"], "taken_at": snapshot["taken_at"], "sent": not args.check})
         return
 
     if args.group == "check-bundle":
