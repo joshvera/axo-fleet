@@ -128,6 +128,72 @@ class AxoBackendTests(unittest.TestCase):
         self.assertEqual(att["preview"][-5:],
                          [str(self.fake_axo), "--socket", "/tmp/axo.sock", "attach", "sid-123"])
 
+    def test_watch_bridge_ingests_working_to_ready_and_needs_attention(self):
+        from contextlib import closing
+        from axo_fleet.axo import bridge_stream
+        from axo_fleet.state import Registry
+        from axo_fleet.watch import Inbox
+
+        self.cli("fleet", "create", "engine", "--agent", "pi")
+        state_dir = self.base / "state"
+        emitted = []
+        with closing(Inbox(state_dir, "orchestrator")) as inbox, closing(Registry(state_dir)) as reg:
+            reg.set("engine", "sid-123", "axo", "pi")
+            stream = [
+                json.dumps({"subscriptionId": "sub-1"}),
+                json.dumps({"jsonrpc": "2.0", "method": "axo.session.events", "params": {"events": [
+                    {"type": "session.snapshot", "session": {"id": "sid-123", "status": "working", "lastMessageAt": 100}},
+                    {"type": "session.snapshot", "session": {"id": "sid-other", "status": "working", "lastMessageAt": 100}},
+                ]}}),
+                json.dumps({"jsonrpc": "2.0", "method": "axo.session.events", "params": {"events": [
+                    {"type": "session.updated", "session": {"id": "sid-other", "status": "ready", "lastMessageAt": 101}},
+                    {"type": "session.updated", "session": {"id": "sid-123", "status": "ready", "lastMessageAt": 102}},
+                    {"type": "session.updated", "session": {"id": "sid-123", "status": "needsAttention", "lastMessageAt": 103}},
+                ]}}),
+            ]
+            count = bridge_stream(stream, inbox, reg, self.root, emitted.append, wall=lambda: 1000.0)
+            self.assertEqual(count, 2)
+            pending = inbox.pending()
+            self.assertEqual([(e.id, e.kind, e.lane, e.head) for e in pending], [
+                ("axo:engine:agent:102", "agent", "engine", self.head),
+                ("axo:engine:blocker:103", "blocker", "engine", self.head),
+            ])
+
+    def test_watch_run_notify_axo_delivers_compact_wake_to_coordinator(self):
+        log_file = self.base / "notified.jsonl"
+        notify_axo = self.base / "notify-axo"
+        notify_axo.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(log_file)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'argv': sys.argv[1:], 'body': sys.stdin.read()}) + '\\n')\n"
+            "print(json.dumps({'accepted': True}))\n",
+            encoding="utf-8",
+        )
+        notify_axo.chmod(notify_axo.stat().st_mode | stat.S_IXUSR)
+
+        state = ("--state", str(self.base / "notify-state"))
+        self.cli(*state, "watch", "init", "--self", "orchestrator")
+        event = json.dumps({"id": "turn:1", "kind": "agent", "lane": "engine",
+                            "actor": "worker", "head": self.head})
+        p = subprocess.run(
+            [sys.executable, "-B", "-P", "-m", "axo_fleet", *state, "watch", "ingest"],
+            cwd=self.root, env=self.env, input=event, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+        wake = subprocess.run(
+            [sys.executable, "-B", "-P", "-m", "axo_fleet", *state, "watch", "run",
+             "--compact", "--once", "--notify-axo", "coord-sid-1", "--axo", str(notify_axo)],
+            cwd=self.root, env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(wake.returncode, 0, wake.stdout + wake.stderr)
+        records = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+        self.assertGreaterEqual(len(records), 1)
+        self.assertIn("coord-sid-1", records[-1]["argv"])
+        self.assertIn("$fleet-delivery delta", records[-1]["body"])
+        self.assertIn("turn:1", records[-1]["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

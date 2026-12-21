@@ -2,6 +2,7 @@ import argparse
 from contextlib import closing
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import signal
 import sqlite3
@@ -121,6 +122,13 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--snapshot", type=Path, help="local authoritative event array")
     run.add_argument("--once", action="store_true", help="exit after one wake")
     run.add_argument("--until", type=int, help="stop at this Unix timestamp (seconds)")
+    run.add_argument("--notify-axo", help="deliver wakes to this Axo coordinator session ID")
+    run.add_argument("--axo", default="axo", help="trusted axo executable name or path")
+    run.add_argument("--socket", help="explicit Axo daemon socket path")
+    bridge = commands.add_parser("bridge", help="stream axo session watch events into the local inbox")
+    bridge.add_argument("--axo", default="axo", help="trusted axo executable name or path")
+    bridge.add_argument("--socket", help="explicit Axo daemon socket path")
+    bridge.add_argument("--once", action="store_true", help="exit after ingesting one lane transition")
 
     groups.add_parser("check-bundle", help="verify a local bundle handoff from stdin")
     handoff = groups.add_parser("check-handoff", help="verify pushed branch or bundle from stdin")
@@ -275,6 +283,29 @@ def dispatch(args: argparse.Namespace) -> None:
         elif args.action == "ack":
             inbox.ack(args.ids)
             emit({"handled": args.ids})
+        elif args.action == "bridge":
+            axo = axo_runtime.Axo(args.axo, args.socket)
+            argv = axo._base("session", "watch", "--json")
+            env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"}
+            if home := os.environ.get("HOME"):
+                env["HOME"] = home
+            if args.socket:
+                env["AXO_SOCKET"] = args.socket
+            elif inherited := os.environ.get("AXO_SOCKET"):
+                env["AXO_SOCKET"] = inherited
+            with closing(Registry(inbox_path(args.state))) as registry:
+                with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, text=True) as proc:
+                    try:
+                        assert proc.stdout is not None
+                        axo_runtime.bridge_stream(proc.stdout, inbox, registry, Path.cwd(),
+                                                  emit, once=args.once)
+                    finally:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
         else:
             cancelled = False
 
@@ -284,7 +315,32 @@ def dispatch(args: argparse.Namespace) -> None:
 
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, cancel)
-            inbox.run(emit, lambda: cancelled, snapshot=args.snapshot, until=args.until,
+
+            notifier = axo_runtime.Axo(args.axo, args.socket) if args.notify_axo else None
+
+            def report_wake(report: dict) -> None:
+                emit(report)
+                if notifier is None:
+                    return
+                kind = report.get("type")
+                should_notify = (
+                    kind == "wake"
+                    or (kind == "reconcile" and bool(report.get("pending")))
+                )
+                if not should_notify:
+                    return
+                try:
+                    notifier.send(
+                        None,
+                        axo_runtime.format_wake_prompt(report),
+                        sid=args.notify_axo,
+                        delivery="followUp",
+                    )
+                except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                    print(json.dumps({"warning": f"notify-axo failed: {exc}"}),
+                          file=sys.stderr, flush=True)
+
+            inbox.run(report_wake, lambda: cancelled, snapshot=args.snapshot, until=args.until,
                       once=args.once, compact=args.compact)
 
 
